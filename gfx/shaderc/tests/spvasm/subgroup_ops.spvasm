@@ -1,0 +1,77 @@
+; Wave-level operations RDNA shaders lower to (ballot, readlane/broadcast, shuffle/permute,
+; reductions, prefix sums, elect). Apple SIMD-groups are 32 wide (MslAbi::SubgroupSize).
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: simd_ballot
+; MSL-CONTAINS: simd_shuffle(
+; MSL-CONTAINS: simd_sum(
+; MSL-CONTAINS: simd_prefix_exclusive_sum(
+; MSL-CONTAINS: simd_broadcast_first(
+; MSL-CONTAINS: simd_is_first()
+; MSL-CONTAINS: simd_max(
+; MSL-CONTAINS: kernel void anyps5_subgroup_ops(
+; JSON-CONTAINS: "workgroup_size":[64,1,1]
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpCapability GroupNonUniformShuffle
+               OpCapability GroupNonUniformArithmetic
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %lane %buf
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpMemberDecorate %Buf 0 Offset 0
+               OpDecorate %Buf Block
+               OpDecorate %buf DescriptorSet 0
+               OpDecorate %buf Binding 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %v3u = OpTypeVector %uint 3
+      %v4u = OpTypeVector %uint 4
+     %u_0 = OpConstant %uint 0
+     %u_1 = OpConstant %uint 1
+     %u_2 = OpConstant %uint 2
+     %u_3 = OpConstant %uint 3
+     %u_4 = OpConstant %uint 4
+     %u_5 = OpConstant %uint 5
+     %u_31 = OpConstant %uint 31
+  %scope_sg = OpConstant %uint 3
+        %arr = OpTypeRuntimeArray %uint
+        %Buf = OpTypeStruct %arr
+     %ptr_sb = OpTypePointer StorageBuffer %Buf
+    %ptr_u_sb = OpTypePointer StorageBuffer %uint
+        %buf = OpVariable %ptr_sb StorageBuffer
+     %ptr_in3 = OpTypePointer Input %v3u
+     %ptr_inu = OpTypePointer Input %uint
+        %gid = OpVariable %ptr_in3 Input
+       %lane = OpVariable %ptr_inu Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+          %i = OpCompositeExtract %uint %g3 0
+          %l = OpLoad %uint %lane
+        %src = OpAccessChain %ptr_u_sb %buf %u_0 %i
+          %v = OpLoad %uint %src
+       %pred = OpUGreaterThan %bool %v %u_3
+     %ballot = OpGroupNonUniformBallot %v4u %scope_sg %pred
+      %bits = OpCompositeExtract %uint %ballot 0
+     %xlane = OpBitwiseXor %uint %l %u_1
+   %shuffled = OpGroupNonUniformShuffle %uint %scope_sg %v %xlane
+       %sum = OpGroupNonUniformIAdd %uint %scope_sg Reduce %v
+    %prefix = OpGroupNonUniformIAdd %uint %scope_sg ExclusiveScan %v
+     %first = OpGroupNonUniformBroadcastFirst %uint %scope_sg %v
+     %elect = OpGroupNonUniformElect %bool %scope_sg
+      %maxv = OpGroupNonUniformUMax %uint %scope_sg Reduce %v
+      %t0 = OpIAdd %uint %bits %shuffled
+      %t1 = OpIAdd %uint %t0 %sum
+      %t2 = OpIAdd %uint %t1 %prefix
+      %t3 = OpIAdd %uint %t2 %first
+      %t4 = OpIAdd %uint %t3 %maxv
+      %e = OpSelect %uint %elect %u_1 %u_0
+      %t5 = OpIAdd %uint %t4 %e
+               OpStore %src %t5
+               OpReturn
+               OpFunctionEnd

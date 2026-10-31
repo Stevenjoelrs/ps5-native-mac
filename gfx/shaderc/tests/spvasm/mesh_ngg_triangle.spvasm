@@ -1,0 +1,70 @@
+; NGG-style primitive shader as AnyPS5 emits it through SPV_EXT_mesh_shader: one workgroup outputs
+; up to 3 vertices / 1 triangle (SetMeshOutputsEXT, per-vertex position, primitive indices).
+; Metal mesh functions (MSL 3.0+) take this directly.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: [[mesh]]
+; MSL-CONTAINS: using spvMesh_t = mesh<spvPerVertex, void, 3, 1, topology::triangle>;
+; MSL-CONTAINS: set_primitive_count
+; JSON-CONTAINS: "stage":"mesh"
+; JSON-CONTAINS: "workgroup_size":[32,1,1]
+               OpCapability MeshShadingEXT
+               OpExtension "SPV_EXT_mesh_shader"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint MeshEXT %main "main" %lid %verts %prims
+               OpExecutionMode %main LocalSize 32 1 1
+               OpExecutionMode %main OutputVertices 3
+               OpExecutionMode %main OutputPrimitivesEXT 1
+               OpExecutionMode %main OutputTrianglesEXT
+               OpDecorate %lid BuiltIn LocalInvocationIndex
+               OpDecorate %PerVertex Block
+               OpMemberDecorate %PerVertex 0 BuiltIn Position
+               OpDecorate %prims BuiltIn PrimitiveTriangleIndicesEXT
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+        %v4f = OpTypeVector %float 4
+        %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %u_2 = OpConstant %uint 2
+        %u_3 = OpConstant %uint 3
+        %f_0 = OpConstant %float 0
+        %f_1 = OpConstant %float 1
+      %tri = OpConstantComposite %v3u %u_0 %u_1 %u_2
+  %PerVertex = OpTypeStruct %v4f
+    %pv_arr = OpTypeArray %PerVertex %u_3
+  %ptr_verts = OpTypePointer Output %pv_arr
+   %ptr_pos = OpTypePointer Output %v4f
+      %verts = OpVariable %ptr_verts Output
+   %prim_arr = OpTypeArray %v3u %u_1
+  %ptr_prims = OpTypePointer Output %prim_arr
+  %ptr_prim = OpTypePointer Output %v3u
+      %prims = OpVariable %ptr_prims Output
+    %ptr_inu = OpTypePointer Input %uint
+        %lid = OpVariable %ptr_inu Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+               OpSetMeshOutputsEXT %u_3 %u_1
+         %l = OpLoad %uint %lid
+       %isv = OpULessThan %bool %l %u_3
+               OpSelectionMerge %m1 None
+               OpBranchConditional %isv %wv %m1
+        %wv = OpLabel
+        %fl = OpConvertUToF %float %l
+         %p = OpCompositeConstruct %v4f %fl %f_0 %f_0 %f_1
+        %pp = OpAccessChain %ptr_pos %verts %l %u_0
+               OpStore %pp %p
+               OpBranch %m1
+         %m1 = OpLabel
+       %is0 = OpIEqual %bool %l %u_0
+               OpSelectionMerge %m2 None
+               OpBranchConditional %is0 %wp %m2
+        %wp = OpLabel
+        %ip = OpAccessChain %ptr_prim %prims %u_0
+               OpStore %ip %tri
+               OpBranch %m2
+         %m2 = OpLabel
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,52 @@
+; 64-bit atomic max whose returned value is used: Metal's 64-bit min/max return nothing.
+; SHADERC-EXPECT: gap int64-atomic-minmax-result
+               OpCapability Shader
+               OpCapability Int64
+               OpCapability Int64Atomics
+               OpCapability Int64ImageEXT
+               OpExtension "SPV_EXT_shader_image_int64"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %buf %vis
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 8
+               OpMemberDecorate %Buf 0 Offset 0
+               OpDecorate %Buf Block
+               OpDecorate %buf DescriptorSet 0
+               OpDecorate %buf Binding 0
+               OpDecorate %vis DescriptorSet 0
+               OpDecorate %vis Binding 36
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+        %int = OpTypeInt 32 1
+        %v2i = OpTypeVector %int 2
+        %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+      %scope = OpConstant %uint 1
+    %relaxed = OpConstant %uint 0
+        %arr = OpTypeRuntimeArray %ulong
+        %Buf = OpTypeStruct %arr
+     %ptr_sb = OpTypePointer StorageBuffer %Buf
+    %ptr_l_sb = OpTypePointer StorageBuffer %ulong
+        %buf = OpVariable %ptr_sb StorageBuffer
+        %img = OpTypeImage %ulong 2D 0 0 0 2 R64ui
+    %ptr_img = OpTypePointer UniformConstant %img
+  %ptr_texel = OpTypePointer Image %ulong
+        %vis = OpVariable %ptr_img UniformConstant
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+          %i = OpCompositeExtract %uint %g3 0
+         %i64 = OpUConvert %ulong %i
+        %slot = OpAccessChain %ptr_l_sb %buf %u_0 %i
+          %a = OpAtomicUMax %ulong %slot %scope %relaxed %i64
+         %ix = OpBitcast %int %i
+      %coord = OpCompositeConstruct %v2i %ix %ix
+         %tp = OpImageTexelPointer %ptr_texel %vis %coord %u_0
+          %b = OpAtomicUMax %ulong %tp %scope %relaxed %a
+               OpReturn
+               OpFunctionEnd

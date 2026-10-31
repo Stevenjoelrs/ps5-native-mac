@@ -1,0 +1,127 @@
+; AnyPS5 RuntimeAbi v11 descriptor layout (core/shader/recompiler/RuntimeAbi.hpp): set 0 with
+; Buffers[128] at binding 0, a sampled float 2D heap[64] at binding 1, a storage heap[16] at
+; binding 29, Samplers[32] at binding 57 and ShaderData at binding 62; heap slots chosen by
+; specialisation constants (PipelineSpecialization::DescriptorIndex), as specialised modules do.
+; Checks the dense [[id]] assignment and byte offsets the runtime writes argument buffers with,
+; and that spec constants become Metal function constants.
+; NonWritable storage buffers are plain "device" (not "const device"): the pinned SPIRV-Cross
+; drops readonly for StorageBuffer because of descriptor aliasing (CompilerMSL::get_type_address_space).
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: [[function_constant(100)]]
+; MSL-CONTAINS: [[function_constant(101)]]
+; MSL-CONTAINS: .sample(
+; JSON-CONTAINS: "binding":0,"kind":"buffer","name":"Buffers","msl_type":"device Words*","id":0,"count":128,"byte_offset":0
+; JSON-CONTAINS: "binding":1,"kind":"texture","name":"SampledFloat2D","msl_type":"array<texture2d<float>,64>","id":128,"count":64,"byte_offset":1024
+; JSON-CONTAINS: "binding":29,"kind":"storage-texture","name":"StorageFloat2D","msl_type":"array<texture2d<float,access::write>,16>","id":192,"count":16,"byte_offset":1536
+; JSON-CONTAINS: "binding":57,"kind":"sampler","name":"Samplers","msl_type":"array<sampler,32>","id":208,"count":32,"byte_offset":1664
+; JSON-CONTAINS: "binding":62,"kind":"buffer","name":"ShaderData","msl_type":"device ShaderDataBlock*","id":240,"count":1,"byte_offset":1920
+; JSON-CONTAINS: "bytes":1928
+; JSON-CONTAINS: {"id":100,"name":"ImageSlot","type":"uint32","default_bits":0}
+               OpCapability Shader
+               OpCapability StorageImageWriteWithoutFormat
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %Buffers %SampledFloat2D %StorageFloat2D %Samplers %ShaderData
+               OpExecutionMode %main LocalSize 8 8 1
+               OpName %Buffers "Buffers"
+               OpName %SampledFloat2D "SampledFloat2D"
+               OpName %StorageFloat2D "StorageFloat2D"
+               OpName %Samplers "Samplers"
+               OpName %ShaderData "ShaderData"
+               OpName %Words "Words"
+               OpName %ShaderDataBlock "ShaderDataBlock"
+               OpName %ImageSlot "ImageSlot"
+               OpName %SamplerSlot "SamplerSlot"
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %warr ArrayStride 4
+               OpMemberDecorate %Words 0 Offset 0
+               OpDecorate %Words Block
+               OpDecorate %Buffers DescriptorSet 0
+               OpDecorate %Buffers Binding 0
+               OpDecorate %SampledFloat2D DescriptorSet 0
+               OpDecorate %SampledFloat2D Binding 1
+               OpDecorate %StorageFloat2D DescriptorSet 0
+               OpDecorate %StorageFloat2D Binding 29
+               OpDecorate %StorageFloat2D NonReadable
+               OpDecorate %Samplers DescriptorSet 0
+               OpDecorate %Samplers Binding 57
+               OpDecorate %sdarr ArrayStride 4
+               OpMemberDecorate %ShaderDataBlock 0 Offset 0
+               OpDecorate %ShaderDataBlock Block
+               OpDecorate %ShaderData DescriptorSet 0
+               OpDecorate %ShaderData Binding 62
+               OpDecorate %ShaderData NonWritable
+               OpDecorate %ImageSlot SpecId 100
+               OpDecorate %SamplerSlot SpecId 101
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+        %v2f = OpTypeVector %float 2
+        %v4f = OpTypeVector %float 4
+        %v2i = OpTypeVector %int 2
+        %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+        %u_4 = OpConstant %uint 4
+       %u_16 = OpConstant %uint 16
+       %u_32 = OpConstant %uint 32
+       %u_64 = OpConstant %uint 64
+      %u_128 = OpConstant %uint 128
+     %u_3632 = OpConstant %uint 3632
+      %f_0 = OpConstant %float 0
+  %ImageSlot = OpSpecConstant %uint 0
+%SamplerSlot = OpSpecConstant %uint 0
+       %warr = OpTypeRuntimeArray %uint
+      %Words = OpTypeStruct %warr
+    %buf_arr = OpTypeArray %Words %u_128
+   %ptr_bufs = OpTypePointer StorageBuffer %buf_arr
+      %ptr_w = OpTypePointer StorageBuffer %uint
+    %Buffers = OpVariable %ptr_bufs StorageBuffer
+      %simg = OpTypeImage %float 2D 0 0 0 1 Unknown
+  %simg_arr = OpTypeArray %simg %u_64
+  %ptr_sarr = OpTypePointer UniformConstant %simg_arr
+  %ptr_simg = OpTypePointer UniformConstant %simg
+%SampledFloat2D = OpVariable %ptr_sarr UniformConstant
+      %wimg = OpTypeImage %float 2D 0 0 0 2 Unknown
+  %wimg_arr = OpTypeArray %wimg %u_16
+  %ptr_warr = OpTypePointer UniformConstant %wimg_arr
+  %ptr_wimg = OpTypePointer UniformConstant %wimg
+%StorageFloat2D = OpVariable %ptr_warr UniformConstant
+       %samp = OpTypeSampler
+   %samp_arr = OpTypeArray %samp %u_32
+  %ptr_samps = OpTypePointer UniformConstant %samp_arr
+   %ptr_samp = OpTypePointer UniformConstant %samp
+   %Samplers = OpVariable %ptr_samps UniformConstant
+    %sampled = OpTypeSampledImage %simg
+      %sdarr = OpTypeArray %uint %u_3632
+%ShaderDataBlock = OpTypeStruct %sdarr
+    %ptr_sd = OpTypePointer StorageBuffer %ShaderDataBlock
+  %ShaderData = OpVariable %ptr_sd StorageBuffer
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+         %gx = OpCompositeExtract %uint %g3 0
+         %gy = OpCompositeExtract %uint %g3 1
+        %udp = OpAccessChain %ptr_w %ShaderData %u_0 %u_4
+       %user = OpLoad %uint %udp
+         %ip = OpAccessChain %ptr_simg %SampledFloat2D %ImageSlot
+        %img = OpLoad %simg %ip
+         %sp = OpAccessChain %ptr_samp %Samplers %SamplerSlot
+          %s = OpLoad %samp %sp
+         %si = OpSampledImage %sampled %img %s
+         %fx = OpConvertUToF %float %gx
+         %fy = OpConvertUToF %float %gy
+         %uv = OpCompositeConstruct %v2f %fx %fy
+          %c = OpImageSampleExplicitLod %v4f %si %uv Lod %f_0
+         %wp = OpAccessChain %ptr_wimg %StorageFloat2D %u_0
+         %wi = OpLoad %wimg %wp
+         %ix = OpBitcast %int %gx
+         %iy = OpBitcast %int %gy
+         %ic = OpCompositeConstruct %v2i %ix %iy
+               OpImageWrite %wi %ic %c
+         %bp = OpAccessChain %ptr_w %Buffers %u_0 %u_0 %gx
+               OpStore %bp %user
+               OpReturn
+               OpFunctionEnd

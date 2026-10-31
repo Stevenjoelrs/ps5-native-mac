@@ -1,0 +1,81 @@
+; 16-bit types RDNA shaders use (v_pk_* / v_*_f16 / 16-bit loads): half and ushort arithmetic,
+; 16-bit storage-buffer access, f16<->f32 and u16<->u32 conversions.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: half
+; MSL-CONTAINS: ushort
+; MSL-CONTAINS: fma(
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability Int16
+               OpCapability StorageBuffer16BitAccess
+          %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %hbuf %sbuf %obuf
+               OpExecutionMode %main LocalSize 32 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %harr ArrayStride 2
+               OpMemberDecorate %HBuf 0 Offset 0
+               OpDecorate %HBuf Block
+               OpDecorate %hbuf DescriptorSet 0
+               OpDecorate %hbuf Binding 0
+               OpDecorate %sarr ArrayStride 2
+               OpMemberDecorate %SBuf 0 Offset 0
+               OpDecorate %SBuf Block
+               OpDecorate %sbuf DescriptorSet 0
+               OpDecorate %sbuf Binding 1
+               OpDecorate %oarr ArrayStride 4
+               OpMemberDecorate %OBuf 0 Offset 0
+               OpDecorate %OBuf Block
+               OpDecorate %obuf DescriptorSet 0
+               OpDecorate %obuf Binding 2
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+     %ushort = OpTypeInt 16 0
+      %float = OpTypeFloat 32
+       %half = OpTypeFloat 16
+       %v2h = OpTypeVector %half 2
+       %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+     %h_half = OpConstant %half 0x1p-1
+      %us_3 = OpConstant %ushort 3
+       %harr = OpTypeRuntimeArray %half
+       %HBuf = OpTypeStruct %harr
+       %sarr = OpTypeRuntimeArray %ushort
+       %SBuf = OpTypeStruct %sarr
+       %oarr = OpTypeRuntimeArray %float
+       %OBuf = OpTypeStruct %oarr
+     %ptr_h = OpTypePointer StorageBuffer %HBuf
+     %ptr_s = OpTypePointer StorageBuffer %SBuf
+     %ptr_o = OpTypePointer StorageBuffer %OBuf
+    %ptr_he = OpTypePointer StorageBuffer %half
+    %ptr_se = OpTypePointer StorageBuffer %ushort
+    %ptr_oe = OpTypePointer StorageBuffer %float
+       %hbuf = OpVariable %ptr_h StorageBuffer
+       %sbuf = OpVariable %ptr_s StorageBuffer
+       %obuf = OpVariable %ptr_o StorageBuffer
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+          %i = OpCompositeExtract %uint %g3 0
+        %hp = OpAccessChain %ptr_he %hbuf %u_0 %i
+         %h = OpLoad %half %hp
+        %h2 = OpExtInst %half %glsl Fma %h %h_half %h
+        %pk = OpCompositeConstruct %v2h %h2 %h
+       %pkm = OpVectorTimesScalar %v2h %pk %h_half
+        %lo = OpCompositeExtract %half %pkm 0
+               OpStore %hp %lo
+        %sp = OpAccessChain %ptr_se %sbuf %u_0 %i
+         %s = OpLoad %ushort %sp
+        %s2 = OpIMul %ushort %s %us_3
+               OpStore %sp %s2
+        %s32 = OpUConvert %uint %s2
+        %sf = OpConvertUToF %float %s32
+        %hf = OpFConvert %float %h2
+       %sum = OpFAdd %float %sf %hf
+        %op = OpAccessChain %ptr_oe %obuf %u_0 %i
+               OpStore %op %sum
+               OpReturn
+               OpFunctionEnd

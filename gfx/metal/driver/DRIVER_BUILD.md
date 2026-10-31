@@ -1,0 +1,79 @@
+# DRIVER_BUILD — how the runtime links the gfx driver on macOS arm64 (item GX-CP-DRIVER-WIRE)
+
+The runtime's PS5 libraries (`runtime/prx/libSceAgcDriver` front: Submit/Eq/Resource/State, plus `libSceVideoOut` and
+`libSceAgc`) call the AnyPS5 driver through the C++ entry points declared in
+`prx/libSceAgcDriver/Execution/include/Driver.hpp` and its siblings (`AgcDriver::Submit`, the shader registration /
+preparation hooks, `AgcDriverAttachWindow` / present, `AgcDriverWaitIdle` / `AgcDriverShutdown`, the `IVideoOutput`
+flip path). In the Linux unit tests those entry points come from `prx/tests/fake_agc_driver.cpp`. In the macOS product
+they come from gfx: this document is the contract between the two trees.
+
+## What gfx builds (CMake `APPLE` branch of `gfx/metal/CMakeLists.txt`)
+
+| target | kind | contents |
+|---|---|---|
+| `anyps5_metal_core` | static | API-neutral core (tiling, MipStats, label table, shaderc glue) |
+| `anyps5_metal` | static | Metal device layer (`device/*.cpp`, `VulkanDevice` = `MetalDevice`), links `-framework Metal QuartzCore Foundation` |
+| `anyps5_metal_driver` | static | AnyPS5 `Execution/src/Driver/**` (rev 7181fe9) unchanged, except `Queues/Submission.cpp`, `Packets/PacketExecution.cpp` and `Synchronization/DeferredLabels.cpp` (completionsPending counts the Metal device completions) which are replaced by the ports in `driver/src`; the API-neutral `Execution/src` and `Graphics/src` files listed in CMake; the gfx command processor (`cp/src`). Links `anyps5_metal` and `ZLIB::ZLIB` (SDK libz). |
+
+No file that calls Vulkan is compiled (the no-run-time-translation rule). What those files provided is either `MetalDevice` or an open
+item of `LINK_CLOSURE.txt`.
+
+Compile settings for every driver TU (`anyps5_metal_driver_options()`; `scripts/syntax_check_macos.py --driver` uses the
+same order):
+
+1. `-std=c++20`, AppleClang, `-arch arm64` (`CMAKE_OSX_ARCHITECTURES=arm64`), libc++.
+2. `-include driver/compat/atomic_shared_ptr.hpp`: libc++ has no `std::atomic<std::shared_ptr>` (P0718), which
+   AnyPS5's `DeviceAccess.hpp` / `DispatchCache.hpp` / `DrawCache.hpp` use. Empty where the library has it.
+3. Include order (first wins): `driver/include` (Submission override) > `cp/include` (command processor) >
+   `device/override` (VulkanDevice = MetalDevice) > `runtime_abi` (Vulkan-free `Presentation.hpp`) > `core`, `device` >
+   `driver/compat/arm64` (arm64 only: `_mm_pause` = `yield`) > runtime tree (`runtime/`, `runtime/prx/common/include`)
+   > generated `TraceRevision.hpp` > vendored Vulkan *type* headers (types only, no loader) > AnyPS5 (`-isystem`).
+4. `APS5_ENABLE_TIMING_LOG=0`; gfx-owned TUs `-Wall -Wextra -Werror`, AnyPS5 TUs as third-party.
+
+## How the runtime links it
+
+The runtime's macOS host image (the runtime dylib / launcher that hosts the recompiled eboot and the prx libraries)
+links, in this order:
+
+```
+<runtime prx objects + platform/macos>  libanyps5_metal_driver.a  libanyps5_metal.a  libanyps5_metal_core.a
+-lz  -framework Metal  -framework QuartzCore  -framework Foundation  -lc++
+```
+
+* Static archives, no `-force_load`: every driver object that is needed is pulled in by a runtime reference
+  (`AgcDriver::Submit` & co.). Apple's `ld` re-scans archives until nothing new resolves, so archive order is not
+  load-bearing, but the order above keeps GNU-ld-style builds (the Linux closure check) correct too.
+* `prx/tests/fake_agc_driver.cpp` is never linked into the product (it defines the same symbols; a duplicate is a link
+  error, which is the guard).
+* One libc++ and one C++ ABI on both sides: both trees build with AppleClang `-std=c++20` against the same SDK. The
+  runtime's `gen_ninja.py` `macos` target (zig `-target aarch64-macos`, libc++) is ABI-compatible for the syntax/object
+  checks; the product link uses AppleClang for both.
+* Header contract: the runtime compiles against its copies of the shared headers (AnyPS5 @5507642), gfx against AnyPS5
+  @7181fe9. `scripts/check_runtime_driver_contract.py` (ctest `metal_runtime_driver_contract`) requires the 10 contract
+  headers (`SceTypes.hpp`, `SceShaders.hpp`, `Driver.hpp`, `ShaderPreparationScope.hpp`, `VideoOutput.hpp`,
+  `DisplayBuffer.hpp`, `GuestMemory.hpp`, `AspectFit.hpp`, `ToneMapLuminance.hpp`, `Eq/include/Event.hpp`) to be
+  byte-identical; `Presentation.hpp` is the one deliberate difference (gfx uses the runtime's Vulkan-free version).
+* Symbols the driver takes from the runtime (group `runtime` in `LINK_CLOSURE.txt`): `AgcDriverDeliverEopInterrupt`
+  (libSceAgcDriver Eq), `GuestAllocationsSetGpuMapObserver_nid_postfix`, `LibcAwaitExit_nid_postfix`,
+  `LibcRegisterShutdown_nid_postfix`, `LibcRequestShutdown_nid_postfix`, `LibcShutdownToken_nid_postfix` (runtime libc).
+  These are satisfied by the runtime objects in the same link.
+
+## Link closure
+
+`driver/LINK_CLOSURE.txt` lists every C++ symbol the driver + command processor + core reference and nobody defines,
+grouped by the tracker row that closes it. It is generated by
+
+```
+scripts/driver_link_closure.py --expected driver/LINK_CLOSURE.txt --device-sources device \
+    <anyps5_metal_driver_objects *.o> libanyps5_metal_cp_for_tests.a libanyps5_metal_core.a --write
+```
+
+and checked by ctest `metal_driver_link_closure` (Linux build, ASan objects): a new unresolved symbol or a resolved
+listed one fails the test, so the file and tracker move together. The runtime dylib links when every group except
+`runtime` is empty. Open groups: GX-DRIVER-GUESTMEMORY, GX-DRIVER-RECOMPILER, GX-DRIVER-RECORDER, GX-DRIVER-GRAPHICS.
+
+Not built here, by design: `VulkanDevice.cpp` (= `device/MetalDevice.cpp`), AnyPS5 `Pm4.cpp` (= `cp/src/Pm4.cpp`),
+`PresentationPass.cpp` / `PresentationScaler.cpp` (Vulkan blit; `MetalPresenter`), `BdaFeatures.cpp` (Vulkan feature
+query), `GuestMemory.cpp` (x86 + Linux mprotect; GX-DRIVER-GUESTMEMORY ports it to arm64 on the runtime's guest memory).
+
+Nothing here runs the game (the project run policy): the checks are compile, link-closure and unit tests on synthetic packets.

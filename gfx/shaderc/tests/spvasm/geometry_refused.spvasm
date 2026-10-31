@@ -1,0 +1,26 @@
+; Metal has no geometry stage: a legacy GS must be refused (it needs the mesh/compute emulation).
+; SHADERC-EXPECT: gap geometry-stage
+               OpCapability Geometry
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Geometry %main "main" %pos_out
+               OpExecutionMode %main Triangles
+               OpExecutionMode %main Invocations 1
+               OpExecutionMode %main OutputTriangleStrip
+               OpExecutionMode %main OutputVertices 3
+               OpDecorate %pos_out BuiltIn Position
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %v4f = OpTypeVector %float 4
+        %f_0 = OpConstant %float 0
+        %f_1 = OpConstant %float 1
+       %zero = OpConstantComposite %v4f %f_0 %f_0 %f_0 %f_1
+   %ptr_out = OpTypePointer Output %v4f
+    %pos_out = OpVariable %ptr_out Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+               OpStore %pos_out %zero
+               OpEmitVertex
+               OpEndPrimitive
+               OpReturn
+               OpFunctionEnd

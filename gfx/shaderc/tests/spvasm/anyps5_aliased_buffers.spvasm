@@ -1,0 +1,85 @@
+; AnyPS5's SPIR-V backend (SpirvEmitterHelpers.cpp DefineDescriptors, SpirvRuntimeBuffer.cpp
+; byteBuffers) declares buffers, buffers_coherent and buffers_u8 at the same Buffers binding with
+; the Aliased decoration, and GDS (binding 58) as Coherent. SPIRV-Cross keeps one argument-buffer
+; member and overlays the others with reinterpret_cast; review G-0 found shaderc refused this
+; (overlapping-binding comments parsed as members) and the syntax check rejected the volatile
+; overlay ("casts away qualifiers").
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: // Overlapping binding: volatile device _8* buffers_coherent [[id(0)]][128];
+; MSL-CONTAINS: reinterpret_cast<volatile device _8* constant (&)[128]>(spvDescriptorSet0.buffers)
+; JSON-CONTAINS: "binding":0,"kind":"buffer","name":"buffers","msl_type":"device _8*","id":0,"count":128,"byte_offset":0,"aliases":["buffers_coherent","buffers_u8"]
+; JSON-CONTAINS: "binding":58,"kind":"buffer","name":"gds","msl_type":"volatile device _8*","id":128,"count":1,"byte_offset":1024
+; JSON-CONTAINS: "bytes":1032
+               OpCapability Shader
+               OpCapability StorageBuffer8BitAccess
+               OpExtension "SPV_KHR_8bit_storage"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %buffers %buffers_u8 %buffers_coherent %gds
+               OpExecutionMode %main LocalSize 64 1 1
+               OpName %buffers "buffers"
+               OpName %buffers_u8 "buffers_u8"
+               OpName %buffers_coherent "buffers_coherent"
+               OpName %gds "gds"
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %warr ArrayStride 4
+               OpMemberDecorate %Words 0 Offset 0
+               OpDecorate %Words Block
+               OpDecorate %barr8 ArrayStride 1
+               OpMemberDecorate %Bytes 0 Offset 0
+               OpDecorate %Bytes Block
+               OpDecorate %buffers DescriptorSet 0
+               OpDecorate %buffers Binding 0
+               OpDecorate %buffers Aliased
+               OpDecorate %buffers_u8 DescriptorSet 0
+               OpDecorate %buffers_u8 Binding 0
+               OpDecorate %buffers_u8 Aliased
+               OpDecorate %buffers_coherent DescriptorSet 0
+               OpDecorate %buffers_coherent Binding 0
+               OpDecorate %buffers_coherent Aliased
+               OpDecorate %buffers_coherent Coherent
+               OpDecorate %gds DescriptorSet 0
+               OpDecorate %gds Binding 58
+               OpDecorate %gds Coherent
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %uchar = OpTypeInt 8 0
+      %v3u = OpTypeVector %uint 3
+       %warr = OpTypeRuntimeArray %uint
+      %Words = OpTypeStruct %warr
+      %barr8 = OpTypeRuntimeArray %uchar
+      %Bytes = OpTypeStruct %barr8
+     %c128 = OpConstant %uint 128
+     %bufarr = OpTypeArray %Words %c128
+     %bytearr = OpTypeArray %Bytes %c128
+    %p_bufarr = OpTypePointer StorageBuffer %bufarr
+    %p_bytearr = OpTypePointer StorageBuffer %bytearr
+    %p_words = OpTypePointer StorageBuffer %Words
+   %buffers = OpVariable %p_bufarr StorageBuffer
+   %buffers_coherent = OpVariable %p_bufarr StorageBuffer
+   %buffers_u8 = OpVariable %p_bytearr StorageBuffer
+   %gds = OpVariable %p_words StorageBuffer
+     %p_u = OpTypePointer StorageBuffer %uint
+     %p_b = OpTypePointer StorageBuffer %uchar
+    %p_in = OpTypePointer Input %v3u
+        %gid = OpVariable %p_in Input
+       %c0 = OpConstant %uint 0
+       %c1 = OpConstant %uint 1
+       %c3 = OpConstant %uint 3
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g = OpLoad %v3u %gid
+         %x = OpCompositeExtract %uint %g 0
+       %src = OpAccessChain %p_b %buffers_u8 %c1 %c0 %x
+         %b = OpLoad %uchar %src
+        %bw = OpUConvert %uint %b
+       %gsrc = OpAccessChain %p_u %gds %c0 %x
+        %gv = OpLoad %uint %gsrc
+       %s1 = OpIAdd %uint %bw %gv
+       %csrc = OpAccessChain %p_u %buffers_coherent %c3 %c0 %x
+        %cv = OpLoad %uint %csrc
+       %s2 = OpIAdd %uint %s1 %cv
+       %dst = OpAccessChain %p_u %buffers %c0 %c0 %x
+               OpStore %dst %s2
+               OpReturn
+               OpFunctionEnd

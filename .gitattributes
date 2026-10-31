@@ -1,0 +1,17 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.S text eol=lf
+*.gz binary
+*.dtbin binary
+*.gif binary
+*.mp4 binary
+*.mp3 binary
+*.elf binary
+*.o binary
+*.jsonl linguist-generated
+difftest/golden/** linguist-generated
+difftest/corpus/** linguist-generated
+gfx/third_party/** linguist-vendored
+runtime/third_party/** linguist-vendored
+gfx/metal/tests/data/vulkan_core.h linguist-vendored

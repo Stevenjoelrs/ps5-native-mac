@@ -1,0 +1,67 @@
+; OpArrayLength, which AnyPS5 emits on runtime buffers (SpirvRuntimeBuffer.cpp), the BDA page
+; table (SpirvBdaLookup.cpp) and GDS: SPIRV-Cross reads sizes from spvBufferSizeConstants, a
+; member placed after the set's last binding ([[id(129)]] here), indexed by the resource's
+; [[id]] (+ array element), in bytes. Pins the layout GFX-BUFSIZE's runtime side must fill; no
+; test exercised needs_buffer_size_buffer before review G-0.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: constant uint* spvBufferSizeConstants [[id(129)]];
+; MSL-CONTAINS: &spvDescriptorSet0.spvBufferSizeConstants[0]
+; MSL-CONTAINS: spvDescriptorSet0.spvBufferSizeConstants[128]
+; MSL-CONTAINS: constant uint* spvBufferSizeConstants [[buffer(5)]]
+; JSON-CONTAINS: "binding":59,"kind":"buffer","name":"Pagetable","msl_type":"device Ranges*","id":128,"count":1,"byte_offset":1024
+; JSON-CONTAINS: "binding":null,"kind":"buffer-sizes","name":"spvBufferSizeConstants","msl_type":"constant uint*","id":129,"count":1,"byte_offset":1032
+; JSON-CONTAINS: "bytes":1040
+; JSON-CONTAINS: "needs_buffer_size_buffer":true,"buffer_size_buffer_index":5
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %Buffers %Pagetable
+               OpExecutionMode %main LocalSize 64 1 1
+               OpName %Buffers "Buffers"
+               OpName %Pagetable "Pagetable"
+               OpName %Words "Words"
+               OpName %Ranges "Ranges"
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %warr ArrayStride 4
+               OpMemberDecorate %Words 0 Offset 0
+               OpDecorate %Words Block
+               OpDecorate %Buffers DescriptorSet 0
+               OpDecorate %Buffers Binding 0
+               OpDecorate %rarr ArrayStride 16
+               OpMemberDecorate %Ranges 0 Offset 0
+               OpDecorate %Ranges Block
+               OpDecorate %Pagetable DescriptorSet 0
+               OpDecorate %Pagetable Binding 59
+               OpDecorate %Pagetable NonWritable
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %uint4 = OpTypeVector %uint 4
+      %v3u = OpTypeVector %uint 3
+       %warr = OpTypeRuntimeArray %uint
+      %Words = OpTypeStruct %warr
+     %c128 = OpConstant %uint 128
+     %barr = OpTypeArray %Words %c128
+    %p_barr = OpTypePointer StorageBuffer %barr
+   %Buffers = OpVariable %p_barr StorageBuffer
+     %p_words = OpTypePointer StorageBuffer %Words
+     %p_u = OpTypePointer StorageBuffer %uint
+       %rarr = OpTypeRuntimeArray %uint4
+     %Ranges = OpTypeStruct %rarr
+    %p_ranges = OpTypePointer StorageBuffer %Ranges
+  %Pagetable = OpVariable %p_ranges StorageBuffer
+    %p_in = OpTypePointer Input %v3u
+        %gid = OpVariable %p_in Input
+       %c0 = OpConstant %uint 0
+       %c5 = OpConstant %uint 5
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g = OpLoad %v3u %gid
+         %x = OpCompositeExtract %uint %g 0
+        %b5 = OpAccessChain %p_words %Buffers %c5
+       %len = OpArrayLength %uint %b5 0
+      %plen = OpArrayLength %uint %Pagetable 0
+       %sum = OpIAdd %uint %len %plen
+       %dst = OpAccessChain %p_u %Buffers %c0 %c0 %x
+               OpStore %dst %sum
+               OpReturn
+               OpFunctionEnd

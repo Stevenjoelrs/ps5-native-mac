@@ -1,0 +1,975 @@
+{
+ "MP": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "MP+nt": {
+  "threads": [
+   [
+    "movnti dword ptr [r15+256], r8d",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [],
+  "relaxed_tso_outcomes": [
+   [
+    1,
+    0
+   ]
+  ]
+ },
+ "MP+nt+sfence": {
+  "threads": [
+   [
+    "movnti dword ptr [r15+256], r8d",
+    "sfence",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "SB": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov eax, dword ptr [r15+320]"
+   ],
+   [
+    "mov dword ptr [r15+320], 1",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [],
+  "relaxed_tso_outcomes": [
+   [
+    0,
+    0
+   ]
+  ]
+ },
+ "SB+mfences": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mfence",
+    "mov eax, dword ptr [r15+320]"
+   ],
+   [
+    "mov dword ptr [r15+320], 1",
+    "mfence",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "SB+xchgs": {
+  "threads": [
+   [
+    "mov ecx, 1 ; xchg dword ptr [r15+256], ecx",
+    "mov eax, dword ptr [r15+320]"
+   ],
+   [
+    "mov ecx, 1 ; xchg dword ptr [r15+320], ecx",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "SB+lockadds": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "lock add dword ptr [r15+512], 0",
+    "mov eax, dword ptr [r15+320]"
+   ],
+   [
+    "mov dword ptr [r15+320], 1",
+    "lock add dword ptr [r15+576], 0",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "SB+rfi": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov eax, dword ptr [r15+256]",
+    "mov ebx, dword ptr [r15+320]"
+   ],
+   [
+    "mov dword ptr [r15+320], 1",
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    0,
+    "rbx"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    1,
+    0,
+    1,
+    0
+   ],
+   [
+    1,
+    0,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    0
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    0,
+    1
+   ],
+   [
+    0,
+    0,
+    1,
+    0
+   ],
+   [
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    0,
+    1,
+    0,
+    0
+   ],
+   [
+    0,
+    1,
+    0,
+    1
+   ],
+   [
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    0,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    0,
+    1
+   ],
+   [
+    1,
+    1,
+    0,
+    0
+   ],
+   [
+    1,
+    1,
+    0,
+    1
+   ]
+  ],
+  "relaxed_tso_outcomes": [
+   [
+    1,
+    0,
+    1,
+    0
+   ]
+  ]
+ },
+ "LB": {
+  "threads": [
+   [
+    "mov eax, dword ptr [r15+256]",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov dword ptr [r15+256], 1"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    0,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    1
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "IRIW": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1"
+   ],
+   [
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+256]",
+    "mov ebx, dword ptr [r15+320]"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    2,
+    "rax"
+   ],
+   [
+    "reg",
+    2,
+    "rbx"
+   ],
+   [
+    "reg",
+    3,
+    "rax"
+   ],
+   [
+    "reg",
+    3,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    0,
+    1
+   ],
+   [
+    0,
+    0,
+    1,
+    0
+   ],
+   [
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    0,
+    1,
+    0,
+    0
+   ],
+   [
+    0,
+    1,
+    0,
+    1
+   ],
+   [
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    0,
+    1,
+    1,
+    1
+   ],
+   [
+    1,
+    0,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    0,
+    1
+   ],
+   [
+    1,
+    0,
+    1,
+    1
+   ],
+   [
+    1,
+    1,
+    0,
+    0
+   ],
+   [
+    1,
+    1,
+    0,
+    1
+   ],
+   [
+    1,
+    1,
+    1,
+    0
+   ],
+   [
+    1,
+    1,
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    0,
+    1,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "WRC": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+256]",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov eax, dword ptr [r15+320]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    2,
+    "rax"
+   ],
+   [
+    "reg",
+    2,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    1
+   ],
+   [
+    0,
+    1,
+    0
+   ],
+   [
+    0,
+    1,
+    1
+   ],
+   [
+    1,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    1
+   ],
+   [
+    1,
+    1,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    1,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "2+2W": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov dword ptr [r15+320], 2"
+   ],
+   [
+    "mov dword ptr [r15+320], 1",
+    "mov dword ptr [r15+256], 2"
+   ]
+  ],
+  "observe": [
+   [
+    "mem",
+    "x"
+   ],
+   [
+    "mem",
+    "y"
+   ]
+  ],
+  "allowed": [
+   [
+    1,
+    2
+   ],
+   [
+    2,
+    1
+   ],
+   [
+    2,
+    2
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    2
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "R": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov dword ptr [r15+320], 2",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "mem",
+    "y"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    2,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "relaxed_tso_outcomes": [
+   [
+    2,
+    0
+   ]
+  ]
+ },
+ "R+mfence": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov dword ptr [r15+320], 1"
+   ],
+   [
+    "mov dword ptr [r15+320], 2",
+    "mfence",
+    "mov eax, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "mem",
+    "y"
+   ],
+   [
+    "reg",
+    1,
+    "rax"
+   ]
+  ],
+  "allowed": [
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    1
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    2,
+    0
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ },
+ "CoRR": {
+  "threads": [
+   [
+    "mov dword ptr [r15+256], 1",
+    "mov dword ptr [r15+256], 2"
+   ],
+   [
+    "mov eax, dword ptr [r15+256]",
+    "mov ebx, dword ptr [r15+256]"
+   ]
+  ],
+  "observe": [
+   [
+    "reg",
+    1,
+    "rax"
+   ],
+   [
+    "reg",
+    1,
+    "rbx"
+   ]
+  ],
+  "allowed": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    2
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    2
+   ],
+   [
+    2,
+    2
+   ]
+  ],
+  "forbidden_by_tso": [
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    2,
+    1
+   ]
+  ],
+  "relaxed_tso_outcomes": []
+ }
+}

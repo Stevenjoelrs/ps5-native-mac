@@ -1,0 +1,168 @@
+; Buffer-device-address alternative without pointers: a guest address is translated through a
+; range table (AnyPS5 BdaAbi-style, binding 59) to (index into the Buffers heap at binding 0, byte
+; offset) and read with a non-uniformly indexed storage-buffer array. Misses are recorded in the
+; fault buffer (binding 60) with an atomic, as SpirvBdaFault does. Exercises descriptor indexing,
+; NonUniform decoration, a structured loop and 64-bit address arithmetic.
+; NonWritable storage buffers are plain "device" (not "const device"): the pinned SPIRV-Cross
+; drops readonly for StorageBuffer because of descriptor aliasing (CompilerMSL::get_type_address_space).
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: spvDescriptorSet0.bufs[
+; MSL-CONTAINS: atomic_fetch_add_explicit
+; JSON-CONTAINS: "binding":0,"kind":"buffer","name":"bufs","msl_type":"deviceWords*","id":0,"count":128,"byte_offset":0
+; JSON-CONTAINS: "binding":59,"kind":"buffer","name":"ranges","msl_type":"device RangeTable*","id":128,"count":1,"byte_offset":1024
+; JSON-CONTAINS: "binding":60,"kind":"buffer","name":"faults","msl_type":"deviceFaults*","id":129,"count":1,"byte_offset":1032
+               OpCapability Shader
+               OpCapability Int64
+               OpCapability ShaderNonUniform
+               OpCapability StorageBufferArrayNonUniformIndexing
+               OpCapability StorageBufferArrayDynamicIndexing
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %bufs %ranges %faults %pc
+               OpExecutionMode %main LocalSize 64 1 1
+               OpName %bufs "bufs"
+               OpName %ranges "ranges"
+               OpName %faults "faults"
+               OpName %Words "Words"
+               OpName %RangeTable "RangeTable"
+               OpName %Faults "Faults"
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %warr ArrayStride 4
+               OpMemberDecorate %Words 0 Offset 0
+               OpDecorate %Words Block
+               OpDecorate %bufs DescriptorSet 0
+               OpDecorate %bufs Binding 0
+               OpMemberDecorate %Range 0 Offset 0
+               OpMemberDecorate %Range 1 Offset 8
+               OpMemberDecorate %Range 2 Offset 16
+               OpMemberDecorate %Range 3 Offset 20
+               OpDecorate %rarr ArrayStride 24
+               OpMemberDecorate %RangeTable 0 Offset 0
+               OpMemberDecorate %RangeTable 1 Offset 8
+               OpDecorate %RangeTable Block
+               OpDecorate %ranges DescriptorSet 0
+               OpDecorate %ranges Binding 59
+               OpDecorate %ranges NonWritable
+               OpMemberDecorate %Faults 0 Offset 0
+               OpMemberDecorate %Faults 1 Offset 8
+               OpDecorate %Faults Block
+               OpDecorate %faults DescriptorSet 0
+               OpDecorate %faults Binding 60
+               OpMemberDecorate %PC 0 Offset 0
+               OpDecorate %PC Block
+               OpDecorate %idx_nu NonUniform
+               OpDecorate %chain NonUniform
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+        %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %u_2 = OpConstant %uint 2
+        %u_3 = OpConstant %uint 3
+      %u_128 = OpConstant %uint 128
+   %u_absent = OpConstant %uint 4294967295
+        %l_0 = OpConstant %ulong 0
+        %l_4 = OpConstant %ulong 4
+      %scope = OpConstant %uint 1
+    %relaxed = OpConstant %uint 0
+       %warr = OpTypeRuntimeArray %uint
+      %Words = OpTypeStruct %warr
+  %words_arr = OpTypeArray %Words %u_128
+   %ptr_bufs = OpTypePointer StorageBuffer %words_arr
+  %ptr_words = OpTypePointer StorageBuffer %Words
+      %ptr_w = OpTypePointer StorageBuffer %uint
+       %bufs = OpVariable %ptr_bufs StorageBuffer
+      %Range = OpTypeStruct %ulong %ulong %uint %uint
+       %rarr = OpTypeRuntimeArray %Range
+ %RangeTable = OpTypeStruct %uint %rarr
+ %ptr_rtable = OpTypePointer StorageBuffer %RangeTable
+    %ptr_r_u = OpTypePointer StorageBuffer %uint
+    %ptr_r_l = OpTypePointer StorageBuffer %ulong
+     %ranges = OpVariable %ptr_rtable StorageBuffer
+     %Faults = OpTypeStruct %uint %ulong
+ %ptr_faults = OpTypePointer StorageBuffer %Faults
+    %ptr_f_u = OpTypePointer StorageBuffer %uint
+    %ptr_f_l = OpTypePointer StorageBuffer %ulong
+     %faults = OpVariable %ptr_faults StorageBuffer
+         %PC = OpTypeStruct %ulong
+     %ptr_pc = OpTypePointer PushConstant %PC
+   %ptr_pc_l = OpTypePointer PushConstant %ulong
+         %pc = OpVariable %ptr_pc PushConstant
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+     %ptr_fu = OpTypePointer Function %uint
+     %ptr_fl = OpTypePointer Function %ulong
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+       %vidx = OpVariable %ptr_fu Function
+        %voff = OpVariable %ptr_fl Function
+         %vr = OpVariable %ptr_fu Function
+               OpStore %vidx %u_absent
+               OpStore %voff %l_0
+               OpStore %vr %u_0
+         %g3 = OpLoad %v3u %gid
+          %i = OpCompositeExtract %uint %g3 0
+        %bp = OpAccessChain %ptr_pc_l %pc %u_0
+      %base = OpLoad %ulong %bp
+       %i64 = OpUConvert %ulong %i
+       %off = OpIMul %ulong %i64 %l_4
+      %addr = OpIAdd %ulong %base %off
+        %cp = OpAccessChain %ptr_r_u %ranges %u_0
+      %count = OpLoad %uint %cp
+               OpBranch %header
+     %header = OpLabel
+               OpLoopMerge %merge %continue None
+               OpBranch %cond
+       %cond = OpLabel
+          %r = OpLoad %uint %vr
+       %more = OpULessThan %bool %r %count
+               OpBranchConditional %more %body %merge
+       %body = OpLabel
+        %bgp = OpAccessChain %ptr_r_l %ranges %u_1 %r %u_0
+       %rbeg = OpLoad %ulong %bgp
+        %egp = OpAccessChain %ptr_r_l %ranges %u_1 %r %u_1
+       %rend = OpLoad %ulong %egp
+        %ge = OpUGreaterThanEqual %bool %addr %rbeg
+        %lt = OpULessThan %bool %addr %rend
+        %hit = OpLogicalAnd %bool %ge %lt
+               OpSelectionMerge %after None
+               OpBranchConditional %hit %found %after
+      %found = OpLabel
+        %ixp = OpAccessChain %ptr_r_u %ranges %u_1 %r %u_2
+       %ridx = OpLoad %uint %ixp
+               OpStore %vidx %ridx
+       %roff = OpISub %ulong %addr %rbeg
+               OpStore %voff %roff
+               OpBranch %merge
+      %after = OpLabel
+               OpBranch %continue
+   %continue = OpLabel
+         %r1 = OpIAdd %uint %r %u_1
+               OpStore %vr %r1
+               OpBranch %header
+      %merge = OpLabel
+       %idx = OpLoad %uint %vidx
+     %absent = OpIEqual %bool %idx %u_absent
+               OpSelectionMerge %done None
+               OpBranchConditional %absent %fault %read
+      %fault = OpLabel
+        %fcp = OpAccessChain %ptr_f_u %faults %u_0
+        %old = OpAtomicIAdd %uint %fcp %scope %relaxed %u_1
+        %fap = OpAccessChain %ptr_f_l %faults %u_1
+               OpStore %fap %addr
+               OpBranch %done
+       %read = OpLabel
+     %idx_nu = OpCopyObject %uint %idx
+       %boff = OpLoad %ulong %voff
+       %woff = OpUDiv %ulong %boff %l_4
+       %w32 = OpUConvert %uint %woff
+      %chain = OpAccessChain %ptr_w %bufs %idx_nu %u_0 %w32
+          %v = OpLoad %uint %chain
+        %dst = OpAccessChain %ptr_w %bufs %u_0 %u_0 %i
+               OpStore %dst %v
+               OpBranch %done
+       %done = OpLabel
+               OpReturn
+               OpFunctionEnd

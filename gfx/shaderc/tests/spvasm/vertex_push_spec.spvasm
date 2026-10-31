@@ -1,0 +1,89 @@
+; Vertex stage as AnyPS5 emits it with embedded vertex fetch: no vertex attributes, the vertex index
+; drives a buffer load from the Buffers heap; push constants carry user SGPR data; a spec constant
+; selects a code path; outputs position and one varying; uses BaseVertex/BaseInstance (written by the
+; CP into SGPRs on the console).
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: vertex anyps5_vertex_push_spec_out anyps5_vertex_push_spec(
+; MSL-CONTAINS: [[vertex_id]]
+; MSL-CONTAINS: [[base_vertex]]
+; MSL-CONTAINS: [[base_instance]]
+; MSL-CONTAINS: [[position]]
+; MSL-CONTAINS: [[function_constant(7)]]
+; JSON-CONTAINS: "stage":"vertex"
+; JSON-CONTAINS: "push_constants":{"buffer_index":4,"bytes":128}
+               OpCapability Shader
+               OpCapability DrawParameters
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %vid %bvtx %binst %pos %vary %bufs %pc
+               OpDecorate %vid BuiltIn VertexIndex
+               OpDecorate %bvtx BuiltIn BaseVertex
+               OpDecorate %binst BuiltIn BaseInstance
+               OpDecorate %PerVertex Block
+               OpMemberDecorate %PerVertex 0 BuiltIn Position
+               OpDecorate %vary Location 0
+               OpDecorate %warr ArrayStride 4
+               OpMemberDecorate %Words 0 Offset 0
+               OpDecorate %Words Block
+               OpDecorate %bufs DescriptorSet 0
+               OpDecorate %bufs Binding 0
+               OpDecorate %bufs NonWritable
+               OpDecorate %uarr ArrayStride 4
+               OpMemberDecorate %PC 0 Offset 0
+               OpDecorate %PC Block
+               OpDecorate %Flip SpecId 7
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+        %v4f = OpTypeVector %float 4
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %u_4 = OpConstant %uint 4
+       %u_32 = OpConstant %uint 32
+        %f_1 = OpConstant %float 1
+       %f_m1 = OpConstant %float -1
+       %Flip = OpSpecConstantFalse %bool
+       %warr = OpTypeRuntimeArray %uint
+      %Words = OpTypeStruct %warr
+    %buf_arr = OpTypeArray %Words %u_4
+   %ptr_bufs = OpTypePointer StorageBuffer %buf_arr
+      %ptr_w = OpTypePointer StorageBuffer %uint
+       %bufs = OpVariable %ptr_bufs StorageBuffer
+       %uarr = OpTypeArray %uint %u_32
+         %PC = OpTypeStruct %uarr
+     %ptr_pc = OpTypePointer PushConstant %PC
+   %ptr_pc_u = OpTypePointer PushConstant %uint
+         %pc = OpVariable %ptr_pc PushConstant
+  %PerVertex = OpTypeStruct %v4f
+   %ptr_outv = OpTypePointer Output %PerVertex
+        %pos = OpVariable %ptr_outv Output
+   %ptr_out4 = OpTypePointer Output %v4f
+       %vary = OpVariable %ptr_out4 Output
+    %ptr_ini = OpTypePointer Input %int
+        %vid = OpVariable %ptr_ini Input
+       %bvtx = OpVariable %ptr_ini Input
+      %binst = OpVariable %ptr_ini Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %v = OpLoad %int %vid
+         %b = OpLoad %int %bvtx
+         %n = OpLoad %int %binst
+        %vb = OpISub %int %v %b
+        %uv = OpBitcast %uint %vb
+       %udp = OpAccessChain %ptr_pc_u %pc %u_0 %u_1
+      %user = OpLoad %uint %udp
+       %idx = OpIAdd %uint %uv %user
+        %wp = OpAccessChain %ptr_w %bufs %u_0 %u_0 %idx
+        %wv = OpLoad %uint %wp
+        %fx = OpBitcast %float %wv
+        %fy = OpConvertSToF %float %n
+        %sy = OpSelect %float %Flip %f_m1 %f_1
+        %y = OpFMul %float %fy %sy
+       %p4 = OpCompositeConstruct %v4f %fx %y %f_1 %f_1
+        %pp = OpAccessChain %ptr_out4 %pos %u_0
+               OpStore %pp %p4
+               OpStore %vary %p4
+               OpReturn
+               OpFunctionEnd

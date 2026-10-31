@@ -1,0 +1,69 @@
+; Pixel stage in registration form: its bindings live in descriptor set 1 (argument buffer at
+; [[buffer(1)]]), binding 63 + kind (stage group 1). Interpolated input, separate image+sampler,
+; discard, two colour outputs (dual-source pair) and a depth export.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: fragment anyps5_fragment_set1_textured_out anyps5_fragment_set1_textured(
+; MSL-CONTAINS: [[buffer(1)]]
+; MSL-CONTAINS: [[color(0), index(0)]]
+; MSL-CONTAINS: [[color(0), index(1)]]
+; MSL-CONTAINS: [[depth(any)]]
+; MSL-CONTAINS: discard_fragment()
+; JSON-CONTAINS: "set":1,"buffer_index":1
+; JSON-CONTAINS: "binding":64,"kind":"texture"
+; JSON-CONTAINS: "binding":120,"kind":"sampler"
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %uv %out0 %out1 %depth %tex %smp
+               OpExecutionMode %main OriginUpperLeft
+               OpExecutionMode %main DepthReplacing
+               OpDecorate %uv Location 0
+               OpDecorate %out0 Location 0
+               OpDecorate %out0 Index 0
+               OpDecorate %out1 Location 0
+               OpDecorate %out1 Index 1
+               OpDecorate %depth BuiltIn FragDepth
+               OpDecorate %tex DescriptorSet 1
+               OpDecorate %tex Binding 64
+               OpDecorate %smp DescriptorSet 1
+               OpDecorate %smp Binding 120
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+        %v2f = OpTypeVector %float 2
+        %v4f = OpTypeVector %float 4
+       %f_0 = OpConstant %float 0
+      %f_half = OpConstant %float 0.5
+        %img = OpTypeImage %float 2D 0 0 0 1 Unknown
+    %ptr_img = OpTypePointer UniformConstant %img
+        %tex = OpVariable %ptr_img UniformConstant
+       %samp = OpTypeSampler
+   %ptr_samp = OpTypePointer UniformConstant %samp
+        %smp = OpVariable %ptr_samp UniformConstant
+    %sampled = OpTypeSampledImage %img
+   %ptr_in2 = OpTypePointer Input %v2f
+         %uv = OpVariable %ptr_in2 Input
+   %ptr_out4 = OpTypePointer Output %v4f
+       %out0 = OpVariable %ptr_out4 Output
+       %out1 = OpVariable %ptr_out4 Output
+   %ptr_outf = OpTypePointer Output %float
+      %depth = OpVariable %ptr_outf Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %t = OpLoad %v2f %uv
+         %i = OpLoad %img %tex
+         %s = OpLoad %samp %smp
+        %si = OpSampledImage %sampled %i %s
+         %c = OpImageSampleImplicitLod %v4f %si %t
+         %a = OpCompositeExtract %float %c 3
+      %kill = OpFOrdLessThan %bool %a %f_half
+               OpSelectionMerge %cont None
+               OpBranchConditional %kill %dead %cont
+       %dead = OpLabel
+               OpKill
+       %cont = OpLabel
+               OpStore %out0 %c
+               OpStore %out1 %c
+               OpStore %depth %a
+               OpReturn
+               OpFunctionEnd

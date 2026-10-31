@@ -1,0 +1,54 @@
+; 32-bit image atomics (RDNA image_atomic_add/umax/cmpswap on an R32_UINT storage image), as
+; AnyPS5's storage-image heap (binding 29, set 0) declares them. MSL 3.1 texture atomics.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: texture2d<uint, access::read_write>
+; MSL-CONTAINS: .atomic_fetch_add(
+; MSL-CONTAINS: .atomic_fetch_max(
+; MSL-CONTAINS: .atomic_compare_exchange_weak(
+; JSON-CONTAINS: "binding":29,"kind":"storage-texture","name":"heap","msl_type":"array<texture2d<uint,access::read_write>,16>","id":0,"count":16,"byte_offset":0
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %heap
+               OpExecutionMode %main LocalSize 8 8 1
+               OpName %heap "heap"
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %heap DescriptorSet 0
+               OpDecorate %heap Binding 29
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+       %v2i = OpTypeVector %int 2
+       %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %u_3 = OpConstant %uint 3
+       %u_16 = OpConstant %uint 16
+      %u_255 = OpConstant %uint 255
+     %scope = OpConstant %uint 1
+   %relaxed = OpConstant %uint 0
+        %img = OpTypeImage %uint 2D 0 0 0 2 R32ui
+    %img_arr = OpTypeArray %img %u_16
+   %ptr_heap = OpTypePointer UniformConstant %img_arr
+   %ptr_img = OpTypePointer UniformConstant %img
+  %ptr_texel = OpTypePointer Image %uint
+       %heap = OpVariable %ptr_heap UniformConstant
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+         %gx = OpCompositeExtract %uint %g3 0
+         %gy = OpCompositeExtract %uint %g3 1
+         %ix = OpBitcast %int %gx
+         %iy = OpBitcast %int %gy
+      %coord = OpCompositeConstruct %v2i %ix %iy
+      %slot0 = OpAccessChain %ptr_img %heap %u_0
+      %slot3 = OpAccessChain %ptr_img %heap %u_3
+         %p0 = OpImageTexelPointer %ptr_texel %slot0 %coord %u_0
+         %a0 = OpAtomicIAdd %uint %p0 %scope %relaxed %u_1
+         %p1 = OpImageTexelPointer %ptr_texel %slot3 %coord %u_0
+         %a1 = OpAtomicUMax %uint %p1 %scope %relaxed %a0
+         %a2 = OpAtomicCompareExchange %uint %p1 %scope %relaxed %relaxed %u_255 %a1
+               OpReturn
+               OpFunctionEnd

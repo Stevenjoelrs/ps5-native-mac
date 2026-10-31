@@ -1,0 +1,64 @@
+; GX-TEX-1DMIP: 1D and 1D-array images (sampled with an explicit LOD, fetched, stored) are declared as
+; texture2d / texture2d_array so mipmapped 1D guest textures can be bound as height-1 2D-array host textures.
+; SHADERC-EXPECT: ok
+; MSL-NOT-CONTAINS: texture1d
+; MSL-CONTAINS: texture2d<float>
+; MSL-CONTAINS: texture2d_array<float>
+; MSL-CONTAINS: texture2d<float, access::write>
+; MSL-CONTAINS: , 0.5)
+; MSL-CONTAINS: level(
+; JSON-CONTAINS: "binding":0,"kind":"texture"
+; JSON-CONTAINS: "binding":1,"kind":"texture"
+; JSON-CONTAINS: "binding":2,"kind":"sampler"
+               OpCapability Shader
+               OpCapability Sampled1D
+               OpCapability Image1D
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %tex %texArray %smp %out
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %tex DescriptorSet 0
+               OpDecorate %tex Binding 0
+               OpDecorate %texArray DescriptorSet 0
+               OpDecorate %texArray Binding 1
+               OpDecorate %smp DescriptorSet 0
+               OpDecorate %smp Binding 2
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 3
+               OpDecorate %out NonReadable
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+        %v2i = OpTypeVector %int 2
+        %v4f = OpTypeVector %float 4
+     %f_half = OpConstant %float 0.5
+      %f_two = OpConstant %float 2
+      %i_one = OpConstant %int 1
+      %i_two = OpConstant %int 2
+     %coords = OpConstantComposite %v2i %i_two %i_one
+        %img = OpTypeImage %float 1D 0 0 0 1 Unknown
+   %imgArray = OpTypeImage %float 1D 0 1 0 1 Unknown
+   %imgStore = OpTypeImage %float 1D 0 0 0 2 Rgba32f
+    %ptr_img = OpTypePointer UniformConstant %img
+%ptr_imgArray = OpTypePointer UniformConstant %imgArray
+%ptr_imgStore = OpTypePointer UniformConstant %imgStore
+        %tex = OpVariable %ptr_img UniformConstant
+   %texArray = OpVariable %ptr_imgArray UniformConstant
+        %out = OpVariable %ptr_imgStore UniformConstant
+       %samp = OpTypeSampler
+   %ptr_samp = OpTypePointer UniformConstant %samp
+        %smp = OpVariable %ptr_samp UniformConstant
+    %sampled = OpTypeSampledImage %img
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %t = OpLoad %img %tex
+          %s = OpLoad %samp %smp
+         %si = OpSampledImage %sampled %t %s
+          %a = OpImageSampleExplicitLod %v4f %si %f_half Lod %f_two
+         %ta = OpLoad %imgArray %texArray
+          %b = OpImageFetch %v4f %ta %coords Lod %i_one
+          %c = OpFAdd %v4f %a %b
+          %o = OpLoad %imgStore %out
+               OpImageWrite %o %i_two %c
+               OpReturn
+               OpFunctionEnd

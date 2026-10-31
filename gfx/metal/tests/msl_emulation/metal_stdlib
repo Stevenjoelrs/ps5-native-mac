@@ -1,0 +1,73 @@
+// TEST ONLY: the subset of <metal_stdlib> the internal kernels use, in plain C++, so the unit tests can
+// compile kernels/*.metal unchanged and run each kernel body once per grid position on the CPU (review
+// G-2: CPU reference tests of the detile/retile kernels against AnyPS5's CPU tiling code). Never shipped,
+// never linked into the backend. Semantics kept: 32-bit uint wrap-around, uint2/uint4 component access,
+// texture2d<uint> read/write of 4 x uint per texel, atomic fetch-and/or on device words. Threads run one
+// after another, which is one legal schedule of the GPU's (the kernels' only cross-thread interaction is
+// the atomic sub-word store).
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef ANYPS5_TEST_MSL_EMULATION_METAL_STDLIB
+#define ANYPS5_TEST_MSL_EMULATION_METAL_STDLIB
+
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+typedef std::uint32_t uint;
+typedef std::uint8_t uchar;
+
+// Address-space and function qualifiers have no C++ meaning here.
+#define kernel
+#define device
+#define constant
+#define thread
+#define threadgroup
+
+namespace metal {
+
+inline uint popcount(uint x) { return static_cast<uint>(__builtin_popcount(x)); }
+
+struct uint2 {
+    uint x = 0, y = 0;
+    uint2() = default;
+    uint2(uint a, uint b) : x(a), y(b) {}
+};
+
+struct uint4 {
+    uint x = 0, y = 0, z = 0, w = 0;
+    uint4() = default;
+    explicit uint4(uint a) : x(a), y(a), z(a), w(a) {}
+    uint4(uint a, uint b, uint c, uint d) : x(a), y(b), z(c), w(d) {}
+};
+
+enum class access { read, write, read_write, sample };
+
+// A 2D integer texture: width x height texels of 4 uints (the element format's channels widened to 32
+// bits, as the kernels read and write them). Out-of-range accesses abort: MSL leaves them undefined.
+struct TextureStore {
+    uint width = 0, height = 0;
+    std::vector<uint4> texels;
+};
+template <typename T, access A>
+struct texture2d {
+    TextureStore* store = nullptr;
+    void write(uint4 value, uint2 at) const {
+        if (store == nullptr || at.x >= store->width || at.y >= store->height) std::abort();
+        store->texels[static_cast<std::size_t>(at.y) * store->width + at.x] = value;
+    }
+    uint4 read(uint2 at) const {
+        if (store == nullptr || at.x >= store->width || at.y >= store->height) std::abort();
+        return store->texels[static_cast<std::size_t>(at.y) * store->width + at.x];
+    }
+};
+
+typedef std::atomic<uint> atomic_uint;
+static_assert(sizeof(atomic_uint) == sizeof(uint) && std::atomic<uint>::is_always_lock_free, "device atomic words must alias uints");
+enum memory_order { memory_order_relaxed };
+inline uint atomic_fetch_and_explicit(atomic_uint* object, uint value, memory_order) { return object->fetch_and(value, std::memory_order_relaxed); }
+inline uint atomic_fetch_or_explicit(atomic_uint* object, uint value, memory_order) { return object->fetch_or(value, std::memory_order_relaxed); }
+
+}
+
+#endif

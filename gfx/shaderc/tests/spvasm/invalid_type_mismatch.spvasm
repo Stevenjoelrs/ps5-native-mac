@@ -1,0 +1,29 @@
+; Invalid SPIR-V (an OpStore of a float through a uint pointer) must be stopped by spirv-val before
+; SPIRV-Cross ever sees it.
+; SHADERC-EXPECT: fail spirv-val
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %buf
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %arr ArrayStride 4
+               OpMemberDecorate %Buf 0 Offset 0
+               OpDecorate %Buf Block
+               OpDecorate %buf DescriptorSet 0
+               OpDecorate %buf Binding 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+        %u_0 = OpConstant %uint 0
+        %f_1 = OpConstant %float 1
+        %arr = OpTypeRuntimeArray %uint
+        %Buf = OpTypeStruct %arr
+     %ptr_sb = OpTypePointer StorageBuffer %Buf
+      %ptr_u = OpTypePointer StorageBuffer %uint
+        %buf = OpVariable %ptr_sb StorageBuffer
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %p = OpAccessChain %ptr_u %buf %u_0 %u_0
+               OpStore %p %f_1
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,58 @@
+# Build output
+build/
+build-*/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+*.o
+*.a
+*.dylib
+*.metallib
+*.air
+*.spv
+*.partial
+# difftest tracks its generated corpus so it can be used without a cross toolchain
+!difftest/corpus/*.o
+!difftest/corpus/*.elf
+!difftest/corpus/*.dtbin
+
+# Logs and run output (a few small review logs are tracked)
+*.log
+!recomp/reviews/*.log
+bench/
+runs/
+screens/
+sample*.txt
+telemetry*.jsonl
+*.dtres
+
+# Shader and pipeline caches
+shader_cache/
+shader-cache/
+*.metalpipelines
+
+# Local dependency checkouts and toolchains
+anyps5-ref/
+AnyPS5/
+tools/pydeps/
+.venv/
+__pycache__/
+*.pyc
+
+# Never commit game files or anything derived from a game
+eboot.bin
+*.prx
+*.sprx
+*.pkg
+*.self
+app0/
+sce_module/
+*-extracted/
+*-pkg/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

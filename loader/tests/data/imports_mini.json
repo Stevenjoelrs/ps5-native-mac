@@ -1,0 +1,114 @@
+{
+ "eboot.bin": {
+  "module_info": [
+   {
+    "id": 0,
+    "ver_major": 1,
+    "ver_minor": 1,
+    "name": "eboot"
+   }
+  ],
+  "imports": {
+   "libc": [
+    {
+     "nid": "6SIuLUUdZBs",
+     "module": "libc",
+     "type": 2
+    }
+   ],
+   "libc_setjmp": [
+    {
+     "nid": "XhFJsLSD-g8",
+     "module": "libc",
+     "type": 2
+    }
+   ],
+   "libSceLibcInternal": [
+    {
+     "nid": "fc6ekhjjMng",
+     "module": "libSceLibcInternal",
+     "type": 2
+    }
+   ],
+   "libkernel": [
+    {
+     "nid": "f7uOxY9mM1U",
+     "module": "libkernel",
+     "type": 1
+    },
+    {
+     "nid": "4wCutLrnCVQ",
+     "module": "libkernel",
+     "type": 2
+    },
+    {
+     "nid": "i6MjeWsvuWU",
+     "module": "libkernel",
+     "type": 2
+    },
+    {
+     "nid": "y6725xCd6ls",
+     "module": "libkernel",
+     "type": 2
+    }
+   ]
+  },
+  "exports": {
+   "eboot": [
+    {
+     "nid": "AAAAAAAAAAA",
+     "type": 2,
+     "bind": 1,
+     "value": 0,
+     "size": 0
+    }
+   ]
+  }
+ },
+ "sce_module/libc.prx": {
+  "module_info": [
+   {
+    "id": 0,
+    "ver_major": 1,
+    "ver_minor": 1,
+    "name": "libc"
+   }
+  ],
+  "imports": {
+   "libkernel": [
+    {
+     "nid": "4wCutLrnCVQ",
+     "module": "libkernel",
+     "type": 2
+    }
+   ]
+  },
+  "exports": {
+   "libc": [
+    {
+     "nid": "6SIuLUUdZBs",
+     "type": 2,
+     "bind": 1,
+     "value": 16,
+     "size": 8
+    },
+    {
+     "nid": "fc6ekhjjMng",
+     "type": 2,
+     "bind": 1,
+     "value": 32,
+     "size": 8
+    }
+   ],
+   "libc_setjmp": [
+    {
+     "nid": "XhFJsLSD-g8",
+     "type": 2,
+     "bind": 1,
+     "value": 48,
+     "size": 8
+    }
+   ]
+  }
+ }
+}

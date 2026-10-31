@@ -1,0 +1,7 @@
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:132: sawSlot
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:140: rep.applied == 1
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:141: got == 0xabcdef
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:148: elf.imports()[0].library == "libImp"
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:149: elf.imports()[0].module == "modImp"
+FAIL /workspace/projects/8fec4e42-02d7-417f-9039-740a0d842d69/review-af/tests/af_review_test.cpp:168: ((g_entry_rsp + 8) & 15) == 0
+af_review_test: 6 failure(s)

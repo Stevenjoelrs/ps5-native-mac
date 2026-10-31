@@ -1,0 +1,135 @@
+; The SPIR-V shape AnyPS5's SpirvAluEmitterFloat64 produces: f64 values live as uint2 (IR U64),
+; are bitcast to double for each operation and back. Every lowered opcode family appears once:
+; FAdd/FSub/FMul/FDiv/FNegate, ordered and unordered compares, FConvert both ways, S/U int to
+; double, double to S/U int, GLSL FAbs/Sqrt/Floor/Trunc/Fract/Fma/FMin/FMax/Ldexp/FrexpStruct,
+; double constants, OpSelect on double, NoContraction decorations, Float64 float controls.
+; A ulong type declared after double exercises the type fold (double and ulong become one type).
+; SHADERC-EXPECT: ok
+; MSL-NOT-CONTAINS: double
+; MSL-NOT-CONTAINS: return 0ul;
+; MSL-CONTAINS: anyps5_sf64_add(
+; MSL-CONTAINS: anyps5_sf64_sub(
+; MSL-CONTAINS: anyps5_sf64_mul(
+; MSL-CONTAINS: anyps5_sf64_div(
+; MSL-CONTAINS: anyps5_sf64_neg(
+; MSL-CONTAINS: anyps5_sf64_olt(
+; MSL-CONTAINS: anyps5_sf64_une(
+; MSL-CONTAINS: anyps5_sf64_to_f32(
+; MSL-CONTAINS: anyps5_sf64_from_f32(
+; MSL-CONTAINS: anyps5_sf64_from_i32(
+; MSL-CONTAINS: anyps5_sf64_from_u32(
+; MSL-CONTAINS: anyps5_sf64_to_i32(
+; MSL-CONTAINS: anyps5_sf64_to_u32(
+; MSL-CONTAINS: anyps5_sf64_abs(
+; MSL-CONTAINS: anyps5_sf64_sqrt(
+; MSL-CONTAINS: anyps5_sf64_floor(
+; MSL-CONTAINS: anyps5_sf64_trunc(
+; MSL-CONTAINS: anyps5_sf64_fract(
+; MSL-CONTAINS: anyps5_sf64_fma(
+; MSL-CONTAINS: anyps5_sf64_min(
+; MSL-CONTAINS: anyps5_sf64_max(
+; MSL-CONTAINS: anyps5_sf64_ldexp(
+; MSL-CONTAINS: anyps5_sf64_frexp_mant(
+; MSL-CONTAINS: anyps5_sf64_frexp_exp(
+; MSL-CONTAINS: SF64_FN SF64_U64 anyps5_sf64_fma(SF64_U64 a, SF64_U64 b, SF64_U64 c) {
+; MSL-NOT-CONTAINS: threadgroup_barrier
+; MSL-NOT-CONTAINS: return false;
+               OpCapability Shader
+               OpCapability Float64
+               OpCapability Int64
+               OpCapability DenormPreserve
+               OpExtension "SPV_KHR_float_controls"
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %buf
+               OpExecutionMode %main LocalSize 1 1 1
+               OpExecutionMode %main DenormPreserve 64
+               OpName %main "main"
+               OpDecorate %arr ArrayStride 8
+               OpMemberDecorate %Buf 0 Offset 0
+               OpDecorate %Buf Block
+               OpDecorate %buf DescriptorSet 0
+               OpDecorate %buf Binding 0
+               OpDecorate %sum NoContraction
+               OpDecorate %prod NoContraction
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+       %bool = OpTypeBool
+     %double = OpTypeFloat 64
+      %uint2 = OpTypeVector %uint 2
+      %ulong = OpTypeInt 64 0
+   %frexp_st = OpTypeStruct %double %int
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %u_2 = OpConstant %uint 2
+        %u_3 = OpConstant %uint 3
+        %u_4 = OpConstant %uint 4
+        %u_5 = OpConstant %uint 5
+        %u_6 = OpConstant %uint 6
+        %u_7 = OpConstant %uint 7
+        %u_8 = OpConstant %uint 8
+        %u_9 = OpConstant %uint 9
+      %i_m3 = OpConstant %int -3
+      %d_one = OpConstant %double 1
+    %d_three = OpConstant %double 3
+     %ul_big = OpConstant %ulong 0x123456789
+        %arr = OpTypeRuntimeArray %uint2
+        %Buf = OpTypeStruct %arr
+     %ptr_sb = OpTypePointer StorageBuffer %Buf
+      %ptr_v = OpTypePointer StorageBuffer %uint2
+        %buf = OpVariable %ptr_sb StorageBuffer
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %p0 = OpAccessChain %ptr_v %buf %u_0 %u_0
+         %p1 = OpAccessChain %ptr_v %buf %u_0 %u_1
+         %w0 = OpLoad %uint2 %p0
+         %w1 = OpLoad %uint2 %p1
+          %a = OpBitcast %double %w0
+          %b = OpBitcast %double %w1
+        %sum = OpFAdd %double %a %b
+       %diff = OpFSub %double %sum %d_one
+       %prod = OpFMul %double %diff %b
+       %quot = OpFDiv %double %prod %d_three
+        %neg = OpFNegate %double %quot
+         %lt = OpFOrdLessThan %bool %a %b
+         %ne = OpFUnordNotEqual %bool %neg %a
+       %both = OpLogicalAnd %bool %lt %ne
+        %sel = OpSelect %double %both %neg %quot
+         %f32 = OpFConvert %float %sel
+        %back = OpFConvert %double %f32
+        %ia = OpCompositeExtract %uint %w0 0
+        %si = OpBitcast %int %ia
+       %fromi = OpConvertSToF %double %si
+       %fromu = OpConvertUToF %double %ia
+        %toi = OpConvertFToS %int %fromi
+        %tou = OpConvertFToU %uint %fromu
+        %abs = OpExtInst %double %glsl FAbs %back
+       %sqrt = OpExtInst %double %glsl Sqrt %abs
+      %floor = OpExtInst %double %glsl Floor %sqrt
+      %trunc = OpExtInst %double %glsl Trunc %floor
+      %fract = OpExtInst %double %glsl Fract %trunc
+        %fma = OpExtInst %double %glsl Fma %fract %a %b
+        %min = OpExtInst %double %glsl FMin %fma %b
+        %max = OpExtInst %double %glsl FMax %min %a
+      %ldexp = OpExtInst %double %glsl Ldexp %max %i_m3
+         %fx = OpExtInst %frexp_st %glsl FrexpStruct %ldexp
+      %fxman = OpCompositeExtract %double %fx 0
+      %fxexp = OpCompositeExtract %int %fx 1
+        %out = OpBitcast %uint2 %fxman
+               OpStore %p0 %out
+         %p2 = OpAccessChain %ptr_v %buf %u_0 %u_2
+       %ue = OpBitcast %uint %fxexp
+       %ut = OpBitcast %uint %toi
+       %pair = OpCompositeConstruct %uint2 %ue %ut
+               OpStore %p2 %pair
+         %p3 = OpAccessChain %ptr_v %buf %u_0 %u_3
+       %pair2 = OpCompositeConstruct %uint2 %tou %u_9
+               OpStore %p3 %pair2
+         %p4 = OpAccessChain %ptr_v %buf %u_0 %u_4
+       %big = OpBitcast %uint2 %ul_big
+               OpStore %p4 %big
+               OpReturn
+               OpFunctionEnd

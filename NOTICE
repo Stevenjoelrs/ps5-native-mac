@@ -1,0 +1,88 @@
+PS5 native macOS port framework
+Copyright (c) the project authors (GitHub: error9098x)
+
+This project is licensed under the GNU General Public License, version 2
+(GPL-2.0-only unless a file's SPDX header says otherwise). See LICENSE.
+
+This repository contains no game code, assets, firmware, keys or proprietary
+libraries. "PlayStation", "PS5" and the titles named in the documentation are
+trademarks of their respective owners; this project is not affiliated with or
+endorsed by Sony Interactive Entertainment or any game publisher.
+
+
+1. Code the project is derived from
+-----------------------------------
+
+AnyPS5 - https://github.com/boykopovar/AnyPS5 - GPL-2.0
+  The system-library implementations under runtime/prx/ are ports of AnyPS5's
+  core/libs/prx (base commit recorded in runtime/prx/README.md; license text in
+  runtime/prx/LICENSE.AnyPS5). Parts of gfx/ (command-processor and driver
+  sources under gfx/metal/cp and gfx/metal/driver, the shader-recompiler
+  interface used by gfx/shaderc) are derived from, or compiled together with
+  unmodified, AnyPS5 sources. gfx/metal builds against an AnyPS5 source tree
+  that is not included in this repository (see gfx/metal/CMakeLists.txt,
+  ANYPS5_ROOT). The Metal backend replaces AnyPS5's Vulkan backend.
+
+Other GPL-licensed projects consulted as references
+  Some files in runtime/prx/ cite behaviour taken from KytyPS5 and shadPS4 in
+  their header comments (for example runtime/prx/libSceNpTrophy2 and
+  runtime/prx/libSceAvPlayer; the AvPlayer sources carry a shadPS4 copyright
+  line and an SPDX GPL-2.0-or-later tag). Per-file headers are authoritative
+  for those files.
+
+
+2. Third-party components shipped in this repository
+----------------------------------------------------
+
+Each component keeps its own license; the licenses below were read from the
+files named, not assumed.
+
+metal-cpp - gfx/third_party/metal-cpp/
+  Apple's header-only C++ interface to Metal, vendored byte for byte from
+  https://github.com/bkaradzic/metal-cpp (see VENDORED.md in that directory).
+  License: Apache-2.0 (gfx/third_party/metal-cpp/LICENSE.txt).
+
+Vulkan-Headers (types only) - gfx/third_party/vulkan-headers/ and
+gfx/metal/tests/data/vulkan_core.h
+  Khronos Group headers used only as value-type definitions; no Vulkan loader,
+  library or function is compiled or linked at run time. License as stated in
+  gfx/third_party/vulkan-headers/LICENSE.md: Apache-2.0 OR MIT
+  (Copyright 2015-2026 The Khronos Group Inc.).
+
+LibAtrac9 - runtime/third_party/LibAtrac9/
+  ATRAC9 decoder by Alex Barney, via the shadps4-emu/ext-LibAtrac9 fork
+  (see README.port.md for the exact commit and the local fixes).
+  License: MIT (runtime/third_party/LibAtrac9/LICENSE,
+  Copyright (c) 2018 Alex Barney).
+
+FFmpeg headers - runtime/third_party/ffmpeg/include/
+  Headers only (libavcodec, libavutil, libswscale, libswresample 7.1.x,
+  taken from Debian's -dev packages). They are used by one Linux-only test
+  backend that dlopen()s the system FFmpeg libraries; no FFmpeg library is
+  linked or distributed, and the macOS runtime does not use FFmpeg.
+  License: LGPL-2.1-or-later (see the copyright header in each file and
+  https://ffmpeg.org/legal.html).
+
+Test media - runtime/prx/tests/data/
+  Small synthetic clips (96x64 H.264/AAC, a 1 kHz tone) generated for unit
+  tests. No game or third-party content.
+
+
+3. Components fetched at build time (not included here)
+-------------------------------------------------------
+
+These are downloaded by the build when you configure it, under their own
+licenses; consult those projects:
+
+  - capstone 5.0.6 (recomp/CMakeLists.txt, unless CAPSTONE_ROOT is given)
+  - SPIRV-Cross, pinned commit (gfx/shaderc/CMakeLists.txt)
+  - SPIRV-Headers / SPIRV-Tools (gfx/shaderc/CMakeLists.txt, optional; the
+    default is to use installed packages)
+  - zlib and the Apple SDK frameworks (Metal, AppKit, QuartzCore,
+    GameController, CoreHaptics, AudioToolbox, VideoToolbox) are used from the
+    host system.
+
+The only external tool this project needs for the optional package-extraction
+step is pkg-to-anyps5 by awake-devel (https://github.com/awake-devel/pkg-to-anyps5,
+GPL-3.0). It is not included or linked; it is a separate program you run
+yourself.

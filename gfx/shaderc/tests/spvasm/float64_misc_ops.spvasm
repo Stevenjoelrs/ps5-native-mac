@@ -1,0 +1,130 @@
+; More float64 lowering paths: ulong declared before double (type fold in the other order), a loop
+; carrying a double through OpPhi, unordered compares, IsNan/IsInf, Round/RoundEven/Ceil/FSign/
+; InverseSqrt/NClamp/NMin/NMax, 64-bit and 16-bit integer sources, double -> ulong / long, the
+; pointer form of Frexp, half -> double, Pack/UnpackDouble2x32, OpFNegate in a fragment shader.
+; SHADERC-EXPECT: ok
+; MSL-NOT-CONTAINS: double
+; MSL-CONTAINS: anyps5_sf64_ult(
+; MSL-CONTAINS: anyps5_sf64_uge(
+; MSL-CONTAINS: anyps5_sf64_ueq(
+; MSL-CONTAINS: anyps5_sf64_isnan(
+; MSL-CONTAINS: anyps5_sf64_isinf(
+; MSL-CONTAINS: anyps5_sf64_round(
+; MSL-CONTAINS: anyps5_sf64_roundeven(
+; MSL-CONTAINS: anyps5_sf64_ceil(
+; MSL-CONTAINS: anyps5_sf64_sign(
+; MSL-CONTAINS: anyps5_sf64_rsq(
+; MSL-CONTAINS: anyps5_sf64_clamp(
+; MSL-CONTAINS: anyps5_sf64_from_i64(
+; MSL-CONTAINS: anyps5_sf64_from_u64(
+; MSL-CONTAINS: anyps5_sf64_to_u64(
+; MSL-CONTAINS: anyps5_sf64_to_i64(
+; MSL-CONTAINS: anyps5_sf64_frexp_exp(
+               OpCapability Shader
+               OpCapability Int64
+               OpCapability Int16
+               OpCapability Float16
+               OpCapability Float64
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %buf %color
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %arr ArrayStride 8
+               OpMemberDecorate %Buf 0 Offset 0
+               OpDecorate %Buf Block
+               OpDecorate %buf DescriptorSet 0
+               OpDecorate %buf Binding 0
+               OpDecorate %color Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %ulong = OpTypeInt 64 0
+       %long = OpTypeInt 64 1
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+     %ushort = OpTypeInt 16 0
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+       %half = OpTypeFloat 16
+     %double = OpTypeFloat 64
+      %uint2 = OpTypeVector %uint 2
+     %float4 = OpTypeVector %float 4
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %i_0 = OpConstant %int 0
+        %i_1 = OpConstant %int 1
+        %i_4 = OpConstant %int 4
+      %d_zero = OpConstant %double 0
+       %d_one = OpConstant %double 1
+      %d_half = OpConstant %double 0.5
+     %h_quarter = OpConstant %half 0.25
+     %us_7 = OpConstant %ushort 7
+        %arr = OpTypeRuntimeArray %ulong
+        %Buf = OpTypeStruct %arr
+     %ptr_sb = OpTypePointer StorageBuffer %Buf
+      %ptr_u = OpTypePointer StorageBuffer %ulong
+        %buf = OpVariable %ptr_sb StorageBuffer
+    %ptr_out = OpTypePointer Output %float4
+      %color = OpVariable %ptr_out Output
+   %ptr_fint = OpTypePointer Function %int
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+       %expv = OpVariable %ptr_fint Function
+         %p0 = OpAccessChain %ptr_u %buf %u_0 %u_0
+         %p1 = OpAccessChain %ptr_u %buf %u_0 %u_1
+         %raw = OpLoad %ulong %p0
+          %x = OpBitcast %double %raw
+               OpBranch %loop
+       %loop = OpLabel
+        %acc = OpPhi %double %d_zero %entry %next %body
+          %i = OpPhi %int %i_0 %entry %inc %body
+         %lt = OpSLessThan %bool %i %i_4
+               OpLoopMerge %done %body None
+               OpBranchConditional %lt %body %done
+       %body = OpLabel
+         %sx = OpFMul %double %acc %d_half
+       %next = OpFAdd %double %sx %x
+        %inc = OpIAdd %int %i %i_1
+               OpBranch %loop
+       %done = OpLabel
+         %c1 = OpFUnordLessThan %bool %acc %d_one
+         %c2 = OpFUnordGreaterThanEqual %bool %acc %x
+         %c3 = OpFUnordEqual %bool %acc %x
+         %c4 = OpIsNan %bool %acc
+         %c5 = OpIsInf %bool %x
+        %c12 = OpLogicalOr %bool %c1 %c2
+        %c34 = OpLogicalOr %bool %c3 %c4
+         %cc = OpLogicalOr %bool %c12 %c34
+        %cc5 = OpLogicalOr %bool %cc %c5
+          %r = OpExtInst %double %glsl Round %acc
+         %re = OpExtInst %double %glsl RoundEven %r
+         %ce = OpExtInst %double %glsl Ceil %re
+         %sg = OpExtInst %double %glsl FSign %ce
+         %rs = OpExtInst %double %glsl InverseSqrt %sg
+         %cl = OpExtInst %double %glsl NClamp %rs %d_zero %d_one
+         %nm = OpExtInst %double %glsl NMin %cl %x
+         %nx = OpExtInst %double %glsl NMax %nm %x
+         %sl = OpBitcast %long %raw
+         %fl = OpConvertSToF %double %sl
+         %fu = OpConvertUToF %double %raw
+         %fs = OpConvertUToF %double %us_7
+         %fh = OpFConvert %double %h_quarter
+        %sum1 = OpFAdd %double %fl %fu
+        %sum2 = OpFAdd %double %fs %fh
+        %sum3 = OpFAdd %double %sum1 %sum2
+        %sum4 = OpFAdd %double %sum3 %nx
+        %neg = OpFNegate %double %sum4
+         %mt = OpExtInst %double %glsl Frexp %neg %expv
+         %ev = OpLoad %int %expv
+        %tul = OpConvertFToU %ulong %mt
+        %tsl = OpConvertFToS %long %mt
+        %tsu = OpBitcast %ulong %tsl
+       %pick = OpSelect %ulong %cc5 %tul %tsu
+               OpStore %p1 %pick
+         %up = OpExtInst %uint2 %glsl UnpackDouble2x32 %mt
+         %pk = OpExtInst %double %glsl PackDouble2x32 %up
+         %pf = OpFConvert %float %pk
+         %ef = OpConvertSToF %float %ev
+         %co = OpCompositeConstruct %float4 %pf %ef %pf %ef
+               OpStore %color %co
+               OpReturn
+               OpFunctionEnd

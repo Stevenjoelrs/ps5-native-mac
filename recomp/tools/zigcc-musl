@@ -1,0 +1,8 @@
+#!/bin/sh
+# Host compiler for the sandbox. zig defaults to -mcpu=native, which emits SVE
+# this host lacks (SIGILL, first seen in libc++ locale init); force generic and
+# build host tools fully static against musl.
+D=$(cd "$(dirname "$0")" && pwd)
+# zig wheel kept in the workspace (home-dir pip installs do not survive sandbox resets)
+export PYTHONPATH="$D/../../tools/pydeps${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m ziglang cc -target aarch64-linux-musl -mcpu=generic "$@"

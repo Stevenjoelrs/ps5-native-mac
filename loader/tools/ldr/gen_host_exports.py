@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Generate the loader's native host-export table from an ldr manifest.
+
+The PRX manifest is deliberately a build-time description rather than a linkable
+registry.  A launcher needs one ``ldr_host_export`` row per bridgeable native
+export, with a correctly typed ``HostThunk``.  Format 2 carries the ABI codes
+and the linker symbol needed to create those rows without hand-written
+signatures.
+
+Usage::
+
+    gen_host_exports.py prx_manifest.tsv -o host_exports.cpp
+
+The generated file is source only.  It does not execute or load any guest
+image.  Entries marked ``needs-R4`` are omitted because the current bridge
+cannot marshal their ABI safely; the launcher must keep those imports in its
+missing-import gate until an R-4 thunk exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import sys
+from dataclasses import dataclass
+
+
+TYPE_NAMES = {
+    "v": "void",
+    "b": "bool",
+    "i8": "std::int8_t",
+    "u8": "std::uint8_t",
+    "i16": "std::int16_t",
+    "u16": "std::uint16_t",
+    "i32": "std::int32_t",
+    "u32": "std::uint32_t",
+    "i64": "std::int64_t",
+    "u64": "std::uint64_t",
+    # All pointer forms occupy the same AAPCS64 register class.  The native
+    # function's pointed-to type is irrelevant to the bridge ABI, so void* is
+    # the safe declaration used by the generated thunk.
+    "p": "void*",
+    "f32": "float",
+    "f64": "double",
+}
+
+
+@dataclass(frozen=True)
+class Entry:
+    nid: str
+    library: str
+    name: str
+    kind: str
+    status: str
+    bridge: str
+    abi: str
+    link: str
+
+
+def fail(message: str) -> "NoReturn":
+    raise ValueError(message)
+
+
+def parse_abi(value: str, line: int) -> tuple[str, list[str]]:
+    if ":" not in value:
+        fail(f"line {line}: function ABI must be ret:arg,..., got {value!r}")
+    ret, args = value.split(":", 1)
+    if ret not in TYPE_NAMES:
+        fail(f"line {line}: unknown return ABI code {ret!r}")
+    arg_codes = [] if not args else args.split(",")
+    unknown = [code for code in arg_codes if code not in TYPE_NAMES or code == "v"]
+    if unknown:
+        fail(f"line {line}: unknown/void argument ABI code(s): {', '.join(unknown)}")
+    return TYPE_NAMES[ret], [TYPE_NAMES[code] for code in arg_codes]
+
+
+def parse_manifest(path: pathlib.Path) -> list[Entry]:
+    version = None
+    entries: list[Entry] = []
+    seen: set[tuple[str, str]] = set()
+    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw or raw.startswith("#"):
+            if raw.startswith("# ldr-prx-manifest "):
+                version = raw.removeprefix("# ldr-prx-manifest ").split()[0]
+            continue
+        fields = raw.split("\t")
+        if version != "2":
+            fail(f"line {line_no}: host-export generation requires '# ldr-prx-manifest 2'")
+        if len(fields) != 9:
+            fail(f"line {line_no}: expected 9 fields in manifest format 2, got {len(fields)}")
+        nid, library, name, kind, status, bridge, _signature, abi, link = fields
+        if len(nid) != 11 or not re.fullmatch(r"[A-Za-z0-9+\-/]{11}", nid):
+            fail(f"line {line_no}: invalid NID {nid!r}")
+        if kind not in {"func", "data"}:
+            fail(f"line {line_no}: invalid export kind {kind!r}")
+        if status not in {"implemented", "partial", "abort"}:
+            fail(f"line {line_no}: invalid export status {status!r}")
+        key = (library, nid)
+        if key in seen:
+            fail(f"line {line_no}: duplicate export {library}/{nid}")
+        seen.add(key)
+        # Keep rows whose linker symbol is unknown for import reporting, but
+        # omit them from the generated host table below. Strict loader
+        # coverage continues to flag those NIDs until a real symbol exists.
+        if kind == "data":
+            if abi != "data":
+                fail(f"line {line_no}: data export {library}/{nid} must use ABI 'data'")
+        else:
+            if bridge == "scalar":
+                parse_abi(abi, line_no)
+            elif not bridge.startswith("needs-R4:"):
+                fail(f"line {line_no}: invalid bridge class {bridge!r}")
+        entries.append(Entry(nid, library, name, kind, status, bridge, abi, link))
+    if version != "2":
+        fail("manifest is missing '# ldr-prx-manifest 2'")
+    return sorted(entries, key=lambda e: (e.library, e.nid))
+
+
+def c_string(value: str) -> str:
+    # Manifest fields are generated from source identifiers and NIDs.  Keep
+    # this escaping explicit so a malformed name cannot produce C++ source.
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def asm_symbol(symbol: str, darwin: bool) -> str:
+    # libclang strips Darwin's user-label prefix before writing the manifest;
+    # ELF uses the spelling verbatim.
+    return ("_" if darwin else "") + symbol
+
+
+def generate(entries: list[Entry], darwin: bool = False) -> str:
+    lines = [
+        "// generated by loader/tools/ldr/gen_host_exports.py; do not edit",
+        '#include <cstddef>',
+        '#include <cstdint>',
+        '#include "ldr/bridge.hpp"',
+        "",
+    ]
+    declarations: list[tuple[str, Entry]] = []
+    rows: list[str] = []
+    emit_index = 0
+    for entry in entries:
+        if not entry.link:
+            continue
+        if entry.kind == "func" and entry.bridge != "scalar":
+            continue
+        symbol = f"ldr_host_symbol_{emit_index}"
+        emit_index += 1
+        declarations.append((symbol, entry))
+        if entry.kind == "data":
+            lines.append(f'extern "C" unsigned char {symbol} __asm__({c_string(asm_symbol(entry.link, darwin))});')
+            rows.append(f"    LDR_EXPORT_DATA_ROW({c_string(entry.nid)}, {c_string(entry.library)}, {symbol}),")
+            continue
+        ret, args = parse_abi(entry.abi, 0)
+        signature = ", ".join(args)
+        lines.append(
+            f'extern "C" {ret} {symbol}({signature}) __asm__({c_string(asm_symbol(entry.link, darwin))});'
+        )
+        rows.append(f"    LDR_EXPORT_FUNC_ROW({c_string(entry.nid)}, {c_string(entry.library)}, {symbol}),")
+    lines += [
+        "",
+        "namespace shtsm_generated {",
+        "inline const ldr_host_export kExports[] = {",
+        *rows,
+        "};",
+        "inline constexpr std::size_t kExportCount = sizeof(kExports) / sizeof(kExports[0]);",
+        'extern "C" const ldr_host_export* shtsm_generated_exports(std::size_t* count) {',
+        "    if (count != nullptr) *count = kExportCount;",
+        "    return kExports;",
+        "}",
+        "}  // namespace shtsm_generated",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=pathlib.Path)
+    parser.add_argument("-o", "--out", required=True, type=pathlib.Path)
+    parser.add_argument("--target", choices=("elf", "darwin"), default="elf",
+                        help="linker spelling for symbols (default: elf)")
+    args = parser.parse_args(argv)
+    try:
+        output = generate(parse_manifest(args.manifest), darwin=args.target == "darwin")
+    except (OSError, ValueError) as exc:
+        print(f"gen_host_exports: {exc}", file=sys.stderr)
+        return 2
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(output, encoding="utf-8")
+    print(f"gen_host_exports: wrote {len(output.splitlines())} lines to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

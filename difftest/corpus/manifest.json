@@ -1,0 +1,23 @@
+{
+ "abi_version": 1,
+ "total": 8097,
+ "categories": {
+  "alu": 853,
+  "atomic": 165,
+  "avx": 729,
+  "avx2": 532,
+  "bitops": 410,
+  "bmi": 370,
+  "cond": 375,
+  "f16c": 70,
+  "fma": 380,
+  "misc": 310,
+  "muldiv": 344,
+  "shift": 1256,
+  "sse": 1683,
+  "string": 150,
+  "x87": 470
+ },
+ "distinct_forms": 1889,
+ "expect_fault": 40
+}

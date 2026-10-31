@@ -1,0 +1,47 @@
+; A runtime-sized descriptor array has no fixed argument-buffer size, so the layout step refuses it
+; (AnyPS5's heaps always have fixed capacities).
+; SHADERC-EXPECT: fail layout
+               OpCapability Shader
+               OpCapability RuntimeDescriptorArray
+               OpCapability SampledImageArrayNonUniformIndexing
+               OpExtension "SPV_EXT_descriptor_indexing"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %heap %out
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %heap DescriptorSet 0
+               OpDecorate %heap Binding 1
+               OpDecorate %arr ArrayStride 16
+               OpMemberDecorate %Out 0 Offset 0
+               OpDecorate %Out Block
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+        %v4f = OpTypeVector %float 4
+        %v2i = OpTypeVector %int 2
+        %u_0 = OpConstant %uint 0
+        %u_5 = OpConstant %uint 5
+        %i_0 = OpConstant %int 0
+      %coord = OpConstantComposite %v2i %i_0 %i_0
+        %img = OpTypeImage %float 2D 0 0 0 1 Unknown
+       %rimg = OpTypeRuntimeArray %img
+  %ptr_heap = OpTypePointer UniformConstant %rimg
+   %ptr_img = OpTypePointer UniformConstant %img
+       %heap = OpVariable %ptr_heap UniformConstant
+        %arr = OpTypeRuntimeArray %v4f
+        %Out = OpTypeStruct %arr
+    %ptr_out = OpTypePointer StorageBuffer %Out
+     %ptr_o4 = OpTypePointer StorageBuffer %v4f
+        %out = OpVariable %ptr_out StorageBuffer
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %ip = OpAccessChain %ptr_img %heap %u_5
+          %i = OpLoad %img %ip
+          %t = OpImageFetch %v4f %i %coord Lod %i_0
+          %o = OpAccessChain %ptr_o4 %out %u_0 %u_0
+               OpStore %o %t
+               OpReturn
+               OpFunctionEnd

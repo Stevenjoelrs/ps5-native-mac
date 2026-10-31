@@ -1,0 +1,3 @@
+// Host stand-in for <metal_stdlib> used by the f64 execution test (see msl_host_compat.h).
+#pragma once
+#include "msl_host_compat.h"

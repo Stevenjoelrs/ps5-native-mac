@@ -1,0 +1,5 @@
+#!/bin/sh
+D=$(cd "$(dirname "$0")" && pwd)
+# zig wheel kept in the workspace (home-dir pip installs do not survive sandbox resets)
+export PYTHONPATH="$D/../../tools/pydeps${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m ziglang c++ -target aarch64-linux-musl -mcpu=generic "$@"

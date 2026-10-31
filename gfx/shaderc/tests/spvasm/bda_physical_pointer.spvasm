@@ -1,0 +1,56 @@
+; Buffer device address as AnyPS5's SpirvBdaRead emits it: a 64-bit guest-translated address from
+; push constants, OpConvertUToPtr to a PhysicalStorageBuffer pointer, aligned loads and a store.
+; On Metal this is a `device T*` built from MTLBuffer.gpuAddress + offset.
+; SHADERC-EXPECT: ok
+; MSL-CONTAINS: reinterpret_cast<device
+; JSON-CONTAINS: "push_constants":{"buffer_index":4,"bytes":16}
+               OpCapability Shader
+               OpCapability Int64
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %main "main" %gid %pc
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpMemberDecorate %PC 0 Offset 0
+               OpMemberDecorate %PC 1 Offset 8
+               OpDecorate %PC Block
+               OpDecorate %words ArrayStride 4
+               OpMemberDecorate %Data 0 Offset 0
+               OpDecorate %Data Block
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+        %v3u = OpTypeVector %uint 3
+        %u_0 = OpConstant %uint 0
+        %u_1 = OpConstant %uint 1
+        %l_4 = OpConstant %ulong 4
+         %PC = OpTypeStruct %ulong %ulong
+     %ptr_pc = OpTypePointer PushConstant %PC
+   %ptr_pc_l = OpTypePointer PushConstant %ulong
+         %pc = OpVariable %ptr_pc PushConstant
+      %words = OpTypeRuntimeArray %uint
+       %Data = OpTypeStruct %words
+   %ptr_phys = OpTypePointer PhysicalStorageBuffer %Data
+  %ptr_phys_u = OpTypePointer PhysicalStorageBuffer %uint
+    %ptr_in3 = OpTypePointer Input %v3u
+        %gid = OpVariable %ptr_in3 Input
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %g3 = OpLoad %v3u %gid
+          %i = OpCompositeExtract %uint %g3 0
+        %sp = OpAccessChain %ptr_pc_l %pc %u_0
+       %src = OpLoad %ulong %sp
+        %dp = OpAccessChain %ptr_pc_l %pc %u_1
+       %dst = OpLoad %ulong %dp
+       %i64 = OpUConvert %ulong %i
+       %off = OpIMul %ulong %i64 %l_4
+      %addr = OpIAdd %ulong %src %off
+         %p = OpConvertUToPtr %ptr_phys_u %addr
+         %v = OpLoad %uint %p Aligned 4
+         %q = OpConvertUToPtr %ptr_phys %dst
+        %qe = OpAccessChain %ptr_phys_u %q %u_0 %i
+               OpStore %qe %v Aligned 4
+               OpReturn
+               OpFunctionEnd

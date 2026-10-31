@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Stand-in for `xcrun` used by test_build_metallib.sh in the Linux sandbox. It is NOT the Metal
+# compiler: `metal -c` runs anyps5-shaderc --check-msl (FAKE_XCRUN_SHADERC) and writes a marker .air;
+# `metallib` / `metal-ar` concatenate their inputs. It only exercises build_metallib.sh's control
+# flow, parallelism, report and exit codes. Real validation needs xcrun on the Mac (tracker).
+set -uo pipefail
+[ "${1:-}" = "-sdk" ] && shift 2
+case "${1:-}" in
+    --find) echo "/fake/toolchain/$2"; exit 0 ;;
+    metal)
+        shift
+        if [ "${1:-}" = "--version" ]; then echo "fake metal (anyps5-shaderc --check-msl)"; exit 0; fi
+        src=""; out=""; flags=()
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -c) src=$2; shift 2 ;;
+                -o) out=$2; shift 2 ;;
+                *) flags+=("$1"); shift ;;
+            esac
+        done
+        printf '%s\n' "${flags[@]}" | grep -qx -- '-std=metal3.1' || { echo "fake: missing -std=metal3.1" >&2; exit 64; }
+        [ -z "${FAKE_XCRUN_FLAGS_LOG:-}" ] || printf '%s\n' "${flags[@]}" >> "$FAKE_XCRUN_FLAGS_LOG"
+        tmp=$(mktemp -d); cp "$src" "$tmp/in.metal"
+        "$FAKE_XCRUN_SHADERC" --check-msl "$tmp/in.metal" > "$tmp/log" 2>&1
+        rc=$?
+        sed "s#$tmp/in.metal.syntax-check.cpp#$src#g; s#$tmp/in.metal#$src#g" "$tmp/log" | grep -E ': (error|warning|fatal error): ' >&2
+        rm -rf "$tmp"
+        [ $rc -eq 0 ] || exit 1
+        echo "AIR $src" > "$out"
+        ;;
+    metallib)
+        shift; out=""; files=()
+        while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; *) files+=("$1"); shift ;; esac; done
+        [ -n "$out" ] || exit 64
+        # grep the files directly: "cat | grep -q" under pipefail fails whenever grep exits before cat
+        # has written everything (SIGPIPE), which made the link-failure test flaky.
+        if [ -n "${FAKE_XCRUN_DUPLICATE:-}" ] && grep -q -- "$FAKE_XCRUN_DUPLICATE" "${files[@]}"; then
+            echo "error: duplicate symbol in metallib" >&2; exit 1
+        fi
+        cat "${files[@]}" > "$out"
+        ;;
+    metal-ar)
+        shift; [ "$1" = q ] || exit 64; archive=$2; shift 2; cat "$@" >> "$archive" ;;
+    *) echo "fake xcrun: unsupported $*" >&2; exit 64 ;;
+esac
