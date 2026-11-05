@@ -1,6 +1,7 @@
 // The AOT shader manifest shipped next to game.metallib (METAL_DESIGN §7.1): variant key -> MSL
-// function + reflection. A variant missing at run time is a hard error carrying the serialized request,
-// never a runtime compile (the no-run-time-translation rule).
+// function + reflection. A variant missing at run time is a hard error carrying the serialized request, or
+// skipped in best-effort mode; with APS5_LIVE_SHADERS=1 it is also compiled once in the background and added
+// through AddLive (GX-LIVE-SHADERS, MetalRuntime::RequestLiveVariant).
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // File format (variants.json, written by the offline build; SH-CACHE):
@@ -19,6 +20,7 @@
 #include "ArgumentBuffers.hpp"
 #include "Common.hpp"
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -54,16 +56,27 @@ std::uint64_t SpirvVariantKey(std::span<const std::uint32_t> words);
 
 class VariantManifest {
 public:
+    // GX-LIVE-SHADERS: library indices from here on name a variant compiled at run time (one library each).
+    static constexpr std::uint32_t kLiveLibraryBase = 0x10000;
+
     static VariantManifest Parse(std::string_view json);
+    // Thread-safe against AddLive: the AOT map is immutable after Parse; live variants are looked up under a
+    // mutex only when the AOT map misses and at least one live variant exists.
     const ShaderVariant* Find(std::uint64_t key) const;
     // Find or throw VariantMissing with the request bytes in hex.
     const ShaderVariant& Require(std::uint64_t key, std::span<const std::byte> serializedRequest) const;
     const std::vector<std::string>& Libraries() const { return libraries; }
     std::size_t Size() const { return variants.size(); }
+    // GX-LIVE-SHADERS: registers a variant compiled at run time from shaderc's reflection JSON (the object the
+    // offline manifest stores under "reflection"). `library` is kLiveLibraryBase + the runtime's live-library slot.
+    // The returned pointer stays valid for the manifest's lifetime. Throws on a reflection that does not parse.
+    const ShaderVariant* AddLive(std::uint64_t key, std::uint32_t library, std::string_view reflectionJson);
 
 private:
+    struct Live;
     std::vector<std::string> libraries;
     std::unordered_map<std::uint64_t, ShaderVariant> variants;
+    std::shared_ptr<Live> live;
 };
 
 }

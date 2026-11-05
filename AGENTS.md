@@ -7,8 +7,10 @@ Guidance for coding agents and human contributors. Read [README.md](README.md) a
 
 A framework that runs PS5 games natively on Apple Silicon: `recompc` lifts x86-64 to C, clang builds arm64 dylibs, a
 loader and a host runtime implement the console's system libraries, and a Metal backend plus an offline shader pipeline
-handle the GPU. Nothing is interpreted or JIT-compiled, and Vulkan is not used at run time. The target is macOS 26 on
-Apple Silicon; the only tested machine is an Apple M5.
+handle the GPU. No guest code is interpreted or JIT-compiled, and Vulkan is not used at run time. Shaders are compiled
+ahead of time; the only run-time compilation is the opt-in fallback for shader variants missing from that set
+(`APS5_LIVE_SHADERS=1`, GX-LIVE-SHADERS). The target is macOS 26 on Apple Silicon; the only tested machine is an
+Apple M5.
 
 ## Layout
 

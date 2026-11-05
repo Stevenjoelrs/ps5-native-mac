@@ -3,8 +3,9 @@
 An experimental framework for running PlayStation 5 games natively on Apple Silicon. PS5 executables are x86-64, and
 this project does not emulate them: an ahead-of-time static recompiler lifts the game's x86-64 code to C, which clang
 compiles to arm64 dylibs. A loader links the PS5 ELF/PRX modules, a host runtime implements the SCE system libraries,
-and a Metal backend translates the console's GPU command streams. Shaders are converted ahead of time. There is no
-Rosetta, no JIT, no CPU emulator and no MoltenVK or Vulkan at run time.
+and a Metal backend translates the console's GPU command streams. Shaders are converted ahead of time (a variant the
+precompiled set lacks can be compiled once in the background, see below). There is no Rosetta, no CPU JIT, no CPU
+emulator and no MoltenVK or Vulkan at run time.
 
 > [!CAUTION]
 > This repository contains **no game code, assets, firmware, keys or proprietary libraries**. You must own the game
@@ -89,7 +90,9 @@ Nothing here decrypts content; the loader refuses encrypted input.
 `runtime.cfg` (`app0 = <your app0>`), starts the launcher, scripts a few Cross presses, screenshots periodically, and
 stops the game on a GPU hang, a flip stall or the time limit. It expects build outputs under `build/` (override with
 `BIN=`, `MOD=`, `SHADERS=`; set `APP0=` to your dump) and writes logs to `~/ps5-run/bench/`. Shader variants missing
-from the ahead-of-time manifest are skipped and dumped; `scripts/sos-harvest.sh` converts them and extends the manifest.
+from the ahead-of-time manifest are dumped and, by default, compiled in the background (`APS5_LIVE_SHADERS=1`,
+`APS5_LIVE_SHADERC=<anyps5-shaderc>`; about 0.25 s each, the draw is skipped until then, so a new area does not stay
+black); `scripts/sos-harvest.sh` converts the dumps and extends the manifest permanently.
 
 ## Repository layout
 

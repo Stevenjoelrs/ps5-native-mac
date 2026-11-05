@@ -141,6 +141,11 @@ public:
     void AddResident(MTL::Allocation* allocation);
     void RemoveResident(MTL::Allocation* allocation);
     const VariantManifest& Manifest() const { return manifest; }
+    // GX-LIVE-SHADERS (APS5_LIVE_SHADERS=1): queue a variant the AOT manifest lacks for a background compile
+    // (anyps5-shaderc SPIR-V -> MSL, then MTLDevice newLibraryWithSource). Until it lands the caller keeps
+    // skipping the draw/dispatch (best-effort mode); afterwards Manifest().Find(key) returns it. Each key is
+    // queued once. False when live compilation is off.
+    bool RequestLiveVariant(std::uint64_t key, std::span<const std::uint32_t> words);
     // Runs at the start of Submit while a batch is open, before its encoder closes (GX-RT-HOST: MetalTextures
     // writes rendered colour targets back into the batch). Not re-entered; null removes it.
     void SetBeforeSubmit(std::function<void()> hook) { beforeSubmit = std::move(hook); }
@@ -293,6 +298,12 @@ private:
     Ref<MTL::Library> internal;
     std::vector<Ref<MTL::Library>> libraries;
     VariantManifest manifest;
+    // GX-LIVE-SHADERS: one library per run-time compiled variant (index - VariantManifest::kLiveLibraryBase).
+    struct LiveCompiler;
+    std::unique_ptr<LiveCompiler> live;
+    MTL::Library* libraryFor(std::uint32_t index);
+    std::string libraryName(std::uint32_t index) const;
+    void liveWorker();
 
     GuestMemoryMap guest;
     std::unordered_map<std::uint64_t, Ref<MTL::Buffer>> wraps;  // window id -> NoCopy wrap

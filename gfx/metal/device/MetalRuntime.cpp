@@ -25,6 +25,15 @@
 #include <cinttypes>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <sys/qos.h>
+#include <sys/wait.h>
+#include <cerrno>
+#include <thread>
+#include <unordered_set>
+extern char** environ;
 
 namespace AgcDriver::Metal {
 
@@ -1845,7 +1854,7 @@ std::string MetalRuntime::DeviceError() const {
 }
 
 namespace {
-std::atomic<std::uint64_t> pendingCompletionActions{0};
+alignas(128) std::atomic<std::uint64_t> pendingCompletionActions{0};  // own cache line: polled by the queue workers
 }
 
 std::uint64_t PendingCompletionActions() { return pendingCompletionActions.load(std::memory_order_acquire); }
@@ -2096,14 +2105,199 @@ MTL::Function* MetalRuntime::internalFunction(const char* name) {
     return f;
 }
 
+// GX-LIVE-SHADERS: a variant missing from the AOT manifest used to stay skipped for the whole session (best-effort
+// boot), so a new area whose composite or lighting pass used an unharvested shader stayed black until the next
+// offline harvest (SoS play-1031: 60 misses over 26 min, black screen in the cave/market). With APS5_LIVE_SHADERS=1
+// each new key is compiled once in the background: the anyps5-shaderc binary (APS5_LIVE_SHADERC) turns the SPIR-V
+// into MSL + reflection exactly as the harvest does, then MTLDevice newLibraryWithSource compiles it with the
+// offline flags (Metal 3.1, safe math, preserve invariance). The draw is skipped until the variant lands
+// (a few hundred ms), then drawn. The miss is still dumped, so the offline harvest (and its gpu2 rewrites) keeps
+// working. APS5_LIVE_SHADERS_THREADS (default 2) worker threads at utility QoS (E-cores).
+struct MetalRuntime::LiveCompiler {
+    std::string shaderc;
+    std::string dir;
+    unsigned threadCount = 2;
+    std::mutex mutex;  // everything below
+    std::condition_variable wake;
+    std::deque<std::pair<std::uint64_t, std::vector<std::uint32_t>>> queue;
+    std::unordered_set<std::uint64_t> seen;
+    std::deque<Ref<MTL::Library>> libraries;
+    std::vector<std::thread> threads;
+    bool stop = false;
+    std::atomic<std::uint64_t> compiled{0}, failed{0};
+    ~LiveCompiler() {
+        {
+            const std::lock_guard lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        for (auto& t : threads)
+            if (t.joinable()) t.join();
+    }
+};
+
+MTL::Library* MetalRuntime::libraryFor(std::uint32_t index) {
+    if (index < VariantManifest::kLiveLibraryBase) return index < libraries.size() ? libraries[index].get() : nullptr;
+    if (!live) return nullptr;
+    const std::lock_guard lock(live->mutex);
+    const auto slot = index - VariantManifest::kLiveLibraryBase;
+    return slot < live->libraries.size() ? live->libraries[slot].get() : nullptr;
+}
+
+std::string MetalRuntime::libraryName(std::uint32_t index) const {
+    if (index < VariantManifest::kLiveLibraryBase) return index < manifest.Libraries().size() ? manifest.Libraries()[index] : "?";
+    return "live library " + std::to_string(index - VariantManifest::kLiveLibraryBase);
+}
+
+bool MetalRuntime::RequestLiveVariant(std::uint64_t key, std::span<const std::uint32_t> words) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("APS5_LIVE_SHADERS");
+        return v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
+    }();
+    if (!enabled || words.empty()) return false;
+    {
+        static std::once_flag once;
+        std::call_once(once, [this] {
+            auto c = std::make_unique<LiveCompiler>();
+            if (const char* s = std::getenv("APS5_LIVE_SHADERC"); s != nullptr) c->shaderc = s;
+            if (c->shaderc.empty() || ::access(c->shaderc.c_str(), X_OK) != 0) {
+                std::fprintf(stderr, "[gpu] live shaders: off (APS5_LIVE_SHADERC '%s' is not an executable anyps5-shaderc)\n", c->shaderc.c_str());
+                return;
+            }
+            const char* tmp = std::getenv("TMPDIR");
+            c->dir = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") + "/anyps5-live-" + std::to_string(::getpid());
+            std::error_code ec;
+            std::filesystem::create_directories(c->dir + "/msl", ec);
+            if (ec) {
+                std::fprintf(stderr, "[gpu] live shaders: off (cannot create %s: %s)\n", c->dir.c_str(), ec.message().c_str());
+                return;
+            }
+            if (const char* n = std::getenv("APS5_LIVE_SHADERS_THREADS"); n != nullptr) c->threadCount = std::clamp(static_cast<unsigned>(std::strtoul(n, nullptr, 10)), 1u, 6u);
+            std::fprintf(stderr, "[gpu] live shaders: on (%u threads, %s, work dir %s)\n", c->threadCount, c->shaderc.c_str(), c->dir.c_str());
+            live = std::move(c);
+        });
+    }
+    if (!live) return false;
+    const std::lock_guard lock(live->mutex);
+    if (live->stop || !live->seen.insert(key).second) return true;
+    live->queue.emplace_back(key, std::vector<std::uint32_t>(words.begin(), words.end()));
+    if (live->threads.empty())
+        for (unsigned i = 0; i < live->threadCount; ++i) live->threads.emplace_back([this] { liveWorker(); });
+    live->wake.notify_one();
+    return true;
+}
+
+namespace {
+std::string ReadText(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+}
+
+void MetalRuntime::liveWorker() {
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    pthread_setname_np("aps5-live-shaders");
+    for (;;) {
+        std::pair<std::uint64_t, std::vector<std::uint32_t>> job;
+        {
+            std::unique_lock lock(live->mutex);
+            live->wake.wait(lock, [this] { return live->stop || !live->queue.empty(); });
+            if (live->stop) return;
+            job = std::move(live->queue.front());
+            live->queue.pop_front();
+        }
+        LocalPool pool;
+        const auto start = std::chrono::steady_clock::now();
+        const auto key = job.first;
+        char stem[40];
+        std::snprintf(stem, sizeof(stem), "live_%016llx", static_cast<unsigned long long>(key));
+        const std::string spv = live->dir + "/" + stem + ".spv";
+        const std::string msl = live->dir + "/msl";
+        const std::string log = live->dir + "/" + stem + ".log";
+        const auto fail = [&](const std::string& why) {
+            live->failed.fetch_add(1, std::memory_order_relaxed);
+            std::fprintf(stderr, "[gpu] live shader %016llx failed: %s\n", static_cast<unsigned long long>(key), why.c_str());
+        };
+        {
+            std::ofstream out(spv, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(job.second.data()), static_cast<std::streamsize>(job.second.size() * sizeof(std::uint32_t)));
+            if (!out) {
+                fail("cannot write " + spv);
+                continue;
+            }
+        }
+        // SPIR-V -> MSL + reflection (the harvest's anyps5-shaderc invocation).
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        posix_spawn_file_actions_adddup2(&actions, 1, 2);
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+        std::vector<std::string> args = {live->shaderc, "--no-syntax-check", "-o", msl, spv};
+        std::vector<char*> argv;
+        for (auto& a : args) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        pid_t pid = 0;
+        const int spawned = posix_spawn(&pid, live->shaderc.c_str(), &actions, nullptr, argv.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        if (spawned != 0) {
+            fail(std::string("posix_spawn: ") + std::strerror(spawned));
+            continue;
+        }
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fail("anyps5-shaderc exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + " (log " + log + ")");
+            continue;
+        }
+        const std::string source = ReadText(msl + "/" + stem + ".metal");
+        const std::string reflection = ReadText(msl + "/" + stem + ".json");
+        if (source.empty() || reflection.empty()) {
+            fail("shaderc wrote no MSL/reflection for " + std::string(stem));
+            continue;
+        }
+        const auto shadercDone = std::chrono::steady_clock::now();
+        // MSL -> library with the offline flags (gfx/scripts/build_metallib.sh "Fixed flags").
+        auto* options = MTL::CompileOptions::alloc()->init();
+        options->setLanguageVersion(MTL::LanguageVersion3_1);
+        options->setFastMathEnabled(false);  // the legacy switch defaults to YES; keep it consistent with mathMode
+        options->setMathMode(MTL::MathModeSafe);
+        options->setPreserveInvariance(true);
+        NS::Error* error = nullptr;
+        auto* library = device->newLibrary(Str(source), options, &error);
+        options->release();
+        if (library == nullptr) {
+            fail("newLibraryWithSource: " + ErrorText(error));
+            continue;
+        }
+        std::uint32_t slot = 0;
+        {
+            const std::lock_guard lock(live->mutex);
+            slot = static_cast<std::uint32_t>(live->libraries.size());
+            live->libraries.emplace_back(library);
+        }
+        try {
+            manifest.AddLive(key, VariantManifest::kLiveLibraryBase + slot, reflection);
+        } catch (const std::exception& e) {
+            fail(std::string("reflection: ") + e.what());
+            continue;
+        }
+        const auto n = live->compiled.fetch_add(1, std::memory_order_relaxed) + 1;
+        const auto ms = [](auto a, auto b) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count()); };
+        std::fprintf(stderr, "[gpu] live shader %016llx ready (#%llu, shaderc %lld ms, metal %lld ms)\n", static_cast<unsigned long long>(key), static_cast<unsigned long long>(n), ms(start, shadercDone), ms(shadercDone, std::chrono::steady_clock::now()));
+    }
+}
+
 MTL::Function* MetalRuntime::function(const ShaderVariant& variant, const std::vector<FunctionConstant>& constants, std::string_view overrideEntry) {
     LocalPool pool;
     const auto library = variant.library;
     const std::string name = overrideEntry.empty() ? variant.reflection.mslEntry : std::string(overrideEntry);
-    Require(library < libraries.size(), "shader variant names a library that is not loaded");
+    MTL::Library* lib = libraryFor(library);
+    Require(lib != nullptr, "shader variant names a library that is not loaded");
     if (constants.empty()) {
-        auto* f = libraries[library]->newFunction(Str(name));
-        Require(f != nullptr, "function " + name + " is missing from " + manifest.Libraries()[library]);
+        auto* f = lib->newFunction(Str(name));
+        Require(f != nullptr, "function " + name + " is missing from " + libraryName(library));
         return f;
     }
     auto* values = MTL::FunctionConstantValues::alloc()->init();
@@ -2121,7 +2315,7 @@ MTL::Function* MetalRuntime::function(const ShaderVariant& variant, const std::v
     NS::Error* error = nullptr;
     // Specialisation of an AOT function (no source compilation: the function is already AIR in the
     // metallib; constants are folded by the driver's back end, the no-run-time-translation rule holds).
-    auto* f = libraries[library]->newFunction(Str(name), values, &error);
+    auto* f = lib->newFunction(Str(name), values, &error);
     values->release();
     Require(f != nullptr, "specialising " + name + " failed: " + ErrorText(error));
     return f;

@@ -26,6 +26,8 @@ if [ ! -x "$WID" ]; then mkdir -p "$(dirname "$WID")"; swiftc "$W/tools/window_i
 # is skipped and its SPIR-V dumped to $O/tmp/anyps5-missing-<key>.spv for scripts/sos-harvest.sh (see docs/notes/sons-of-sparta-bringup.md).
 export APS5_METAL_SHADERS=${SHADERS:-$W/build/shaders-sos/variants.json}
 export APS5_SKIP_MISSING_VARIANTS=1 APS5_DROPLOG=1 APS5_TRACE_FLIP=1
+# GX-LIVE-SHADERS: a variant missing from the AOT set is compiled in the background (~0.25 s) instead of staying skipped.
+export APS5_LIVE_SHADERS=${APS5_LIVE_SHADERS:-1} APS5_LIVE_SHADERC=${APS5_LIVE_SHADERC:-$W/build/shaderc-build/anyps5-shaderc}
 # GX-FP-NATIVE is unsafe here: with FPCR.AH=1 on guest threads, clang-compiled code that builds 0x7fff... vector
 # constants as `movi #-1; fneg` gets 0xffff... (AH=1 FNEG leaves NaNs alone). Hit by recomp_pcmpstr (every guest
 # pcmpXstrX: SoS libc strlen -> broken "%s" in snprintf -> IL2CPP not loaded) and 135 sites in the SoS eboot's own

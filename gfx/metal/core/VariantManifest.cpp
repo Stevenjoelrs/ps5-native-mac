@@ -2,6 +2,8 @@
 #include "VariantManifest.hpp"
 #include "Common.hpp"
 #include "MslAbi.hpp"
+#include <atomic>
+#include <mutex>
 
 namespace AgcDriver::Metal {
 
@@ -57,6 +59,7 @@ VariantManifest VariantManifest::Parse(std::string_view text) {
     const auto doc = Json::Parse(text);
     Metal::Require(doc["abi_version"].AsU32() == shaderc::MslAbi::AbiVersion, "variant manifest ABI version does not match the runtime");
     VariantManifest m;
+    m.live = std::make_shared<Live>();
     for (const auto& lib : doc["libraries"].AsArray()) m.libraries.push_back(lib.AsString());
     Metal::Require(!m.libraries.empty(), "variant manifest lists no metallib");
     for (const auto& v : doc["variants"].AsArray()) {
@@ -71,9 +74,31 @@ VariantManifest VariantManifest::Parse(std::string_view text) {
     return m;
 }
 
+struct VariantManifest::Live {
+    std::mutex mutex;
+    std::atomic<std::size_t> count{0};
+    std::unordered_map<std::uint64_t, std::unique_ptr<ShaderVariant>> variants;
+};
+
 const ShaderVariant* VariantManifest::Find(std::uint64_t key) const {
     const auto found = variants.find(key);
-    return found != variants.end() ? &found->second : nullptr;
+    if (found != variants.end()) return &found->second;
+    if (!live || live->count.load(std::memory_order_acquire) == 0) return nullptr;
+    const std::lock_guard lock(live->mutex);
+    const auto l = live->variants.find(key);
+    return l != live->variants.end() ? l->second.get() : nullptr;
+}
+
+const ShaderVariant* VariantManifest::AddLive(std::uint64_t key, std::uint32_t library, std::string_view reflectionJson) {
+    auto variant = std::make_unique<ShaderVariant>();
+    variant->key = key;
+    variant->library = library;
+    variant->reflection = ParseReflection(Json::Parse(reflectionJson));
+    if (!live) live = std::make_shared<Live>();
+    const std::lock_guard lock(live->mutex);
+    auto [it, added] = live->variants.emplace(key, std::move(variant));
+    if (added) live->count.fetch_add(1, std::memory_order_release);
+    return it->second.get();
 }
 
 const ShaderVariant& VariantManifest::Require(std::uint64_t key, std::span<const std::byte> request) const {

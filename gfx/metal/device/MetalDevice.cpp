@@ -372,9 +372,50 @@ struct VariantKeyScope {
     VariantKeyScope() { ++VariantKeyEpoch; ++VariantKeyDepth; }
     ~VariantKeyScope() { --VariantKeyDepth; ++VariantKeyEpoch; }
 };
+// perf (GX-VARIANT-KEY-CONTENT): the pointer-keyed memos below miss for every freshly materialized program (a per-draw
+// patched clone has new words at a new address): each miss ran the byte-wise FNV-1a SpirvVariantKey over the whole module
+// (8.6% of the SoS command processor in gameplay). A miss now first looks up a 128-bit content fingerprint (an
+// xxh64-style 4-lane pass, ~10x faster than FNV) mapped to the FNV key computed once per distinct module. Two 64-bit digests
+// from 256 bits of lane state plus the size make an accidental match negligible. APS5_NO_VARIANT_KEY_CONTENT=1 disables it.
+std::uint64_t ContentVariantKey(std::span<const std::uint32_t> words) {
+    static const bool off = std::getenv("APS5_NO_VARIANT_KEY_CONTENT") != nullptr;
+    if (off || words.size() < 64) return Metal::SpirvVariantKey(words);
+    constexpr std::uint64_t P1 = 11400714785074694791ull, P2 = 14029467366897019727ull, P3 = 1609587929392839161ull, P4 = 9650029242287828579ull;
+    const auto rotl = [](std::uint64_t x, int r) { return (x << r) | (x >> (64 - r)); };
+    const auto round = [&](std::uint64_t acc, std::uint64_t in) { return rotl(acc + in * P2, 31) * P1; };
+    const auto* p = reinterpret_cast<const unsigned char*>(words.data());
+    const std::size_t n = words.size_bytes();
+    std::uint64_t v1 = P1 + P2, v2 = P2, v3 = 0, v4 = 0 - P1;
+    std::size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        std::uint64_t x[4];
+        std::memcpy(x, p + i, 32);
+        v1 = round(v1, x[0]); v2 = round(v2, x[1]); v3 = round(v3, x[2]); v4 = round(v4, x[3]);
+    }
+    std::uint64_t tail = 0;
+    for (std::size_t k = 0; i + k < n; ++k) tail = tail * 131 + p[i + k];
+    const auto mix = [](std::uint64_t h) { h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33; return h; };
+    const std::uint64_t a = mix(rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18) + n * P3 + tail);
+    const std::uint64_t b = mix((v1 ^ rotl(v3, 29)) * P4 + (v2 ^ rotl(v4, 41)) * P3 + (tail ^ n) * P1);
+    struct K { std::uint64_t a, b, n; bool operator==(const K&) const = default; };
+    struct H { std::size_t operator()(const K& k) const { return k.a ^ (k.b * 31) ^ k.n; } };
+    static std::mutex mutex;
+    static std::unordered_map<K, std::uint64_t, H> keys;
+    const K k{a, b, static_cast<std::uint64_t>(n)};
+    {
+        std::lock_guard lock(mutex);
+        if (const auto f = keys.find(k); f != keys.end()) return f->second;
+    }
+    const auto key = Metal::SpirvVariantKey(words);
+    std::lock_guard lock(mutex);
+    if (keys.size() >= (1u << 16)) keys.clear();
+    keys.emplace(k, key);
+    return key;
+}
+
 std::uint64_t CachedVariantKey(std::span<const std::uint32_t> words) {
     static const bool off = std::getenv("APS5_NO_VARIANT_KEY_MEMO") != nullptr;
-    if (off || words.empty()) return Metal::SpirvVariantKey(words);
+    if (off || words.empty()) return ContentVariantKey(words);
     struct Recent {
         const std::uint32_t* data = nullptr;
         std::size_t size = 0;
@@ -402,7 +443,7 @@ std::uint64_t CachedVariantKey(std::span<const std::uint32_t> words) {
         return remember(found->second.key);
     }
     if (DrawPartsOn()) DrawParts().variantKeyMisses.fetch_add(1, std::memory_order_relaxed);
-    const auto key = Metal::SpirvVariantKey(words);
+    const auto key = ContentVariantKey(words);
     if (found != memo.end()) {
         storedWords -= found->second.copy.size();
         memo.erase(found);
@@ -444,7 +485,7 @@ std::uint64_t CachedVariantKey(const ShaderRecompiler::SharedSpirv& spirv) {
         }
     }
     if (DrawPartsOn()) DrawParts().variantKeyMisses.fetch_add(1, std::memory_order_relaxed);
-    const auto key = Metal::SpirvVariantKey(words);
+    const auto key = ContentVariantKey(words);
     std::lock_guard lock(mutex);
     constexpr std::size_t MaxPinnedWords = (std::size_t{96} << 20) / sizeof(std::uint32_t);
     if (pinnedWords + words.size() > MaxPinnedWords) {
@@ -521,14 +562,19 @@ private:
 
 // Best-effort boot (APS5_SKIP_MISSING_VARIANTS set): a variant missing from the manifest is dumped once and
 // its draw or dispatch skipped instead of throwing, so one boot collects every miss it reaches.
-bool SkipMissingVariant(std::uint64_t key, std::span<const std::uint32_t> words) {
+// GX-LIVE-SHADERS: the first sight of a key also queues it for the runtime's background compile; once that lands,
+// Manifest().Find(key) succeeds and the draw/dispatch is no longer skipped.
+bool SkipMissingVariant(Metal::MetalRuntime& r, std::uint64_t key, std::span<const std::uint32_t> words) {
     static const bool skip = std::getenv("APS5_SKIP_MISSING_VARIANTS") != nullptr;
     if (!skip) return false;
     CountSkip(Skip::Variant);
     static std::mutex mutex;
     static std::unordered_set<std::uint64_t> seen;
     const std::lock_guard lock(mutex);
-    if (seen.insert(key).second) std::fprintf(stderr, "[gpu] skipping: shader variant %016llx is not in the AOT manifest; %s\n", static_cast<unsigned long long>(key), DumpMissingModule(key, words).c_str());
+    if (seen.insert(key).second) {
+        std::fprintf(stderr, "[gpu] skipping: shader variant %016llx is not in the AOT manifest; %s\n", static_cast<unsigned long long>(key), DumpMissingModule(key, words).c_str());
+        r.RequestLiveVariant(key, words);
+    }
     return true;
 }
 
@@ -594,7 +640,9 @@ void LogDroppedDraw(const char* kind, const Graphics::State& g, const Pm4::DrawP
     for (const auto& s : shaders) {
         if (s.program == nullptr) continue;
         const auto words = s.program->spirv.Words();
-        const auto key = words.empty() ? 0ull : static_cast<unsigned long long>(Metal::SpirvVariantKey(words));
+        // perf: the memoized key, not a full FNV pass -- the SoS bloom-bypass drops log 12 draws every frame and the
+        // uncached hash over their stages was 10% of the command-processor thread (prof-walk-20261105 sample).
+        const auto key = words.empty() ? 0ull : static_cast<unsigned long long>(CachedVariantKey(s.program->spirv));
         std::snprintf(buf, sizeof(buf), " %s:%016llx%s", StageName(s.stage), key, words.empty() ? "(nospv)" : inManifest(key) ? "" : "(not-in-manifest)");
         stages += buf;
         if (s.stage == ShaderRecompiler::ShaderStage::Vertex || s.stage == ShaderRecompiler::ShaderStage::Mesh) {
@@ -3790,7 +3838,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
     const auto key = CachedVariantKey(shader.spirv);
     const auto* variant = r.Manifest().Find(key);
     if (variant == nullptr) {
-        if (SkipMissingVariant(key, words)) return outcome;
+        if (SkipMissingVariant(r, key, words)) return outcome;
         throw Metal::VariantMissing(key, DumpMissingModule(key, words));
     }
     const auto& reflection = variant->reflection;
@@ -4431,6 +4479,75 @@ void VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParamete
             return;
         }
     }
+    // APS5_RECT_DIAG=<n> (ghost-trail hunt): log up to n rect-list draws (default 64) whose colour 0 is one of
+    // APS5_RECT_DIAG_TARGET=<hex>[,<hex>...] or, without that list, is 3840 or more wide: the decoded raster state
+    // here, and (below, "encoded") what reaches the Metal encoder: draw calls, patches, viewport/scissor, the
+    // depth-stencil key and the pass attachment's load/clear.
+    bool rectDiagThis = false;
+    long rectDiagIndex = 0;
+    if (graphics.rectList && std::getenv("APS5_RECT_DIAG") != nullptr) {
+        static const long diagLimit = [] { const long n = std::strtol(std::getenv("APS5_RECT_DIAG"), nullptr, 10); return n > 0 ? n : 64L; }();
+        static const std::vector<std::uint64_t> diagTargets = [] {
+            std::vector<std::uint64_t> v;
+            if (const char* e = std::getenv("APS5_RECT_DIAG_TARGET")) {
+                for (const char* p = e; *p;) {
+                    char* end = nullptr;
+                    const auto x = std::strtoull(p, &end, 16);
+                    if (end == p) break;
+                    v.push_back(x);
+                    p = *end == ',' ? end + 1 : end;
+                }
+            }
+            return v;
+        }();
+        static std::atomic<long> diagCount{0};
+        // APS5_RECT_DIAG_WIDTH=<min colour-0 width> (default 3840), APS5_RECT_DIAG_FMT=<VkFormat of colour 0> (0 = any).
+        static const unsigned diagWidth = [] { const char* e = std::getenv("APS5_RECT_DIAG_WIDTH"); return e ? static_cast<unsigned>(std::strtoul(e, nullptr, 10)) : 3840u; }();
+        static const int diagFmt = [] { const char* e = std::getenv("APS5_RECT_DIAG_FMT"); return e ? static_cast<int>(std::strtol(e, nullptr, 10)) : 0; }();
+        bool wanted = false;
+        if (!graphics.colors.empty()) {
+            const auto& c0 = graphics.colors.front();
+            wanted = diagTargets.empty() ? c0.extent.width >= diagWidth && (diagFmt == 0 || static_cast<int>(c0.format) == diagFmt)
+                                         : std::find(diagTargets.begin(), diagTargets.end(), c0.address) != diagTargets.end();
+        }
+        if (wanted && (rectDiagIndex = diagCount.fetch_add(1) + 1) <= diagLimit) {
+            rectDiagThis = true;
+            std::string cs;
+            char b[256];
+            for (std::size_t i = 0; i < graphics.colors.size(); ++i) {
+                const auto& c = graphics.colors[i];
+                const auto& bl = i < graphics.blends.size() ? graphics.blends[i] : VkPipelineColorBlendAttachmentState{};
+                std::snprintf(b, sizeof b, " c%u=%llx fmt%d %ux%u cmask%llx/%d dcc%llx blend%d(%d,%d,%d/%d,%d,%d) mask%x", c.slot, static_cast<unsigned long long>(c.address),
+                              static_cast<int>(c.format), c.extent.width, c.extent.height, static_cast<unsigned long long>(c.cmaskAddress), c.cmaskFastClear ? 1 : 0,
+                              static_cast<unsigned long long>(c.dccAddress), bl.blendEnable, bl.srcColorBlendFactor, bl.dstColorBlendFactor, bl.colorBlendOp,
+                              bl.srcAlphaBlendFactor, bl.dstAlphaBlendFactor, bl.alphaBlendOp, bl.colorWriteMask);
+                cs += b;
+            }
+            std::uint64_t psKey = 0;
+            for (const auto& s : shaders)
+                if (s.stage == ShaderRecompiler::ShaderStage::Fragment && s.program != nullptr && !s.program->spirv.Words().empty()) psKey = CachedVariantKey(s.program->spirv);
+            const auto& sf = graphics.stencilFront;
+            const auto& sb = graphics.stencilBack;
+            std::fprintf(stderr, "[rect-diag] #%ld stencil front fail %d pass %d zfail %d cmp %d rmask %x wmask %x ref %x | back fail %d pass %d zfail %d cmp %d rmask %x wmask %x ref %x | stencil target %llx clear %u\n",
+                         rectDiagIndex, sf.failOp, sf.passOp, sf.depthFailOp, sf.compareOp, sf.compareMask, sf.writeMask, sf.reference, sb.failOp, sb.passOp, sb.depthFailOp,
+                         sb.compareOp, sb.compareMask, sb.writeMask, sb.reference, static_cast<unsigned long long>(graphics.depth ? graphics.depth->stencilAddress : 0),
+                         graphics.depth ? static_cast<unsigned>(graphics.depth->clearStencil) : 0u);
+            std::fprintf(stderr, "[rect-diag] #%ld ps %016llx colors %zu%s | depth %llx clear %.3f test %d write %d cmp %d stencil %d bounds %d | vp %.0f,%.0f %.0fx%.0f z %.2f..%.2f sc %d,%d %ux%u extent %ux%u samples %u neg1 %d cull %u a2c %d noop %d\n",
+                         rectDiagIndex, static_cast<unsigned long long>(psKey), graphics.colors.size(), cs.c_str(),
+                         static_cast<unsigned long long>(graphics.depth ? graphics.depth->address : 0), graphics.depth ? graphics.depth->clearDepth : -1.0f, graphics.depthTest, graphics.depthWrite, static_cast<int>(graphics.depthCompare),
+                         graphics.stencilTest, graphics.depthBoundsTest, graphics.viewport.x, graphics.viewport.y, graphics.viewport.width, graphics.viewport.height,
+                         graphics.viewport.minDepth, graphics.viewport.maxDepth, graphics.scissor.offset.x, graphics.scissor.offset.y, graphics.scissor.extent.width,
+                         graphics.scissor.extent.height, graphics.renderExtent.width, graphics.renderExtent.height, graphics.samples, graphics.negativeOneToOne ? 1 : 0,
+                         static_cast<unsigned>(graphics.cullMode), graphics.alphaToCoverage ? 1 : 0, RectListIsNoOp(graphics, shaders) ? 1 : 0);
+        }
+    }
+    // Every early return between here and the encode is a drop: say which one for a diagnosed draw.
+    struct RectDiagExit {
+        bool& on; long index; bool& encoded;
+        ~RectDiagExit() { if (on && !encoded) std::fprintf(stderr, "[rect-diag] #%ld NOT encoded (dropped or retired before the Metal draw)\n", index); }
+    };
+    bool rectDiagEncoded = false;
+    RectDiagExit rectDiagExit{rectDiagThis, rectDiagIndex, rectDiagEncoded};
     if (graphics.rectList && RectListDisabled()) {
         CountSkip(Skip::RectOrTessellation);
         LogDroppedDraw("rect-list disabled", graphics, draw, shaders, [&](std::uint64_t key) { return r.Manifest().Find(key) != nullptr; });
@@ -4501,7 +4618,7 @@ void VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParamete
             const auto words = s->program->spirv.Words();
             if (words.empty()) continue;
             const auto key = CachedVariantKey(s->program->spirv);
-            if (rt().Manifest().Find(key) == nullptr && SkipMissingVariant(key, words)) missing = true;
+            if (rt().Manifest().Find(key) == nullptr && SkipMissingVariant(rt(), key, words)) missing = true;
         }
         if (missing) {
             if (meshPath) LogDroppedDraw("mesh (variant missing)", graphics, draw, shaders, [&](std::uint64_t key) { return r.Manifest().Find(key) != nullptr; });
@@ -5536,6 +5653,13 @@ void VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParamete
     encoder->setBlendColor(plan.blendColor[0], plan.blendColor[1], plan.blendColor[2], plan.blendColor[3]);
     if (plan.depthFormat.depthFormat != Metal::Mtl::PixelFormatInvalid) {
         auto depthStencil = plan.depthStencil;
+        // APS5_RECT_CLEAR_NO_DS=1 (ghost-trail A/B): a rect-list draw into colour targets (Unity's clear-by-draw) runs
+        // without depth and stencil tests, so a stale stencil/depth plane cannot mask the clear.
+        static const bool rectClearNoDs = std::getenv("APS5_RECT_CLEAR_NO_DS") != nullptr;
+        if (rectClearNoDs && graphics.rectList && !graphics.colors.empty() && !depthStencil.depthWrite) {
+            depthStencil.depthTest = false;
+            depthStencil.stencilTest = false;
+        }
         if (countingOffset && OcclusionAlwaysPass() && !depthStencil.depthWrite) {
             depthStencil.depthTest = false;  // diagnostic: every rasterised sample of the box counts
             depthStencil.stencilTest = false;
@@ -5611,6 +5735,62 @@ void VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParamete
         });
     }
     Metal::Telemetry::Add(Metal::Telemetry::Counter::DrawCallsEncoded, drawCallsEncoded);
+    if (rectDiagThis) {
+        rectDiagEncoded = true;
+        const auto& ds = plan.depthStencil;
+        std::string att;
+        char b[200];
+        for (std::size_t i = 0; i < targetPlan.colors.size(); ++i) {
+            if (!targetPlan.colors[i]) continue;
+            std::snprintf(b, sizeof b, " c%zu=%llx(handle %llx tex %p) %s", i, static_cast<unsigned long long>(targetPlan.colors[i]->target.guestAddress),
+                          static_cast<unsigned long long>(provisioned.handles[i]), static_cast<void*>(provisioned.textures[i]), targetPlan.colors[i]->clear ? "pass-clear" : "load");
+            att += b;
+        }
+        std::snprintf(b, sizeof b, " depth %s", targetPlan.depth ? (targetPlan.depth->clear ? "pass-clear" : "load") : "none");
+        att += b;
+        std::fprintf(stderr, "[rect-diag] #%ld encoded: path %s calls %llu patches %u ctl-pts %u pipelines %zu | vp %.0f,%.0f %.0fx%.0f z %.2f..%.2f sc %u,%u %ux%u | depthFmt %d test %d write %d cmp %u stencil %d | targets %ux%u%s\n",
+                     rectDiagIndex, tessellationPath ? "tess" : meshPath ? "mesh" : "vertex", static_cast<unsigned long long>(drawCallsEncoded), tessellationPath ? tessScratch.patches : 0u,
+                     plan.patchOutputControlPoints, pipelines.size(), plan.viewport.originX, plan.viewport.originY, plan.viewport.width, plan.viewport.height,
+                     plan.viewport.znear, plan.viewport.zfar, static_cast<unsigned>(plan.scissor.x), static_cast<unsigned>(plan.scissor.y), static_cast<unsigned>(plan.scissor.width),
+                     static_cast<unsigned>(plan.scissor.height), static_cast<int>(plan.depthFormat.depthFormat), ds.depthTest, ds.depthWrite, ds.depthCompare, ds.stencilTest,
+                     targetPlan.width, targetPlan.height, att.c_str());
+        if (tessellationPath) {
+            // After the batch: what the vertex compute, the control compute and the tessellation factors held.
+            const auto* vo = tessScratch.vertexOutput.cpu;
+            const auto* co = tessScratch.controlOutput.cpu;
+            const auto* tf = tessScratch.factors.cpu;
+            const std::uint32_t nv = tessScratch.inputVertices, np = tessScratch.patches, cp = plan.patchOutputControlPoints;
+            const long index = rectDiagIndex;
+            r.AfterBatch([vo, co, tf, nv, np, cp, index] {
+                constexpr auto R = shaderc::MslAbi::TessellationRecordBytes;
+                const auto half = [](std::uint16_t h) {
+                    const std::uint32_t sign = (h >> 15) & 1u, exp = (h >> 10) & 0x1fu, man = h & 0x3ffu;
+                    float v = exp == 0 ? std::ldexp(static_cast<float>(man), -24) : exp == 31 ? (man ? NAN : INFINITY) : std::ldexp(static_cast<float>(man | 0x400u), static_cast<int>(exp) - 25);
+                    return sign ? -v : v;
+                };
+                std::string out;
+                char b[160];
+                for (std::uint32_t i = 0; i < std::min<std::uint32_t>(nv, 4); ++i) {
+                    float f[4];
+                    std::memcpy(f, vo + static_cast<std::size_t>(i) * R, sizeof f);
+                    std::snprintf(b, sizeof b, " v%u(%.3f,%.3f,%.3f,%.3f)", i, f[0], f[1], f[2], f[3]);
+                    out += b;
+                }
+                out += " | ctl";
+                for (std::uint32_t i = 0; i < std::min<std::uint32_t>(np * cp, 4); ++i) {
+                    float f[4];
+                    std::memcpy(f, co + static_cast<std::size_t>(i) * R, sizeof f);
+                    std::snprintf(b, sizeof b, " c%u(%.3f,%.3f,%.3f,%.3f)", i, f[0], f[1], f[2], f[3]);
+                    out += b;
+                }
+                std::uint16_t h[6];
+                std::memcpy(h, tf, sizeof h);
+                std::snprintf(b, sizeof b, " | factors edge %.2f %.2f %.2f %.2f inside %.2f %.2f", half(h[0]), half(h[1]), half(h[2]), half(h[3]), half(h[4]), half(h[5]));
+                out += b;
+                std::fprintf(stderr, "[rect-diag] #%ld gpu:%s (record %u bytes)\n", index, out.c_str(), static_cast<unsigned>(R));
+            });
+        }
+    }
     lap.Mark(DrawPart::Encode);
     // RHI-P2 (APS5_RHI_SHADOW=2): hand this draw's encode inputs to the RHI-level native shadow encoder (RhiShadow.hpp).
     if (Metal::RhiShadow::On()) {

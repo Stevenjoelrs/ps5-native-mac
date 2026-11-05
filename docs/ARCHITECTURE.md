@@ -65,7 +65,9 @@ into `anyps5_metal_driver` do draw/dispatch planning; `device/` (`MetalDevice`) 
 handles texture detiling (compute kernels in `kernels/`), render targets and their write-back, argument buffers,
 occlusion queries, label and fence timelines, and presentation to a `CAMetalLayer`. Rect-list draws (full-screen
 passes) run on a tessellated path. A draw whose shader variant is not in the manifest is skipped and its SPIR-V is
-dumped for harvesting; it never compiles shaders at run time.
+dumped for harvesting. With `APS5_LIVE_SHADERS=1` (GX-LIVE-SHADERS, off unless set; `scripts/sos-boot.sh` sets it) the
+missing variant is also compiled once in the background (`anyps5-shaderc`, then `newLibraryWithSource` with the
+offline flags) and drawn from then on, so a scene missing from the harvest no longer stays black for the session.
 
 ### Shaders (`gfx/shaderc/`)
 
@@ -111,8 +113,8 @@ Behaviour that is not part of the default contract is controlled by `APS5_*` env
   services are not functional.
 - Recompiled modules are large (Unity's IL2CPP module is several GB of C) and take a long time to compile; the shard
   scheduler used for that is not in this repository.
-- Shader variants are found by running the game and harvesting misses, so a new scene can skip draws until its variants
-  are converted.
+- Shader variants are found by running the game and harvesting misses, so a new scene skips draws until its variants
+  are converted (a fraction of a second with `APS5_LIVE_SHADERS=1`, otherwise until the next harvest).
 - Exact versus native float modes differ in rare corner cases (see above).
 - Some GPU features have no Metal equivalent (conservative rasterization, some float64 paths); such shaders fail at build
   time with a diagnostic rather than being approximated.
