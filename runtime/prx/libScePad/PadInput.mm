@@ -138,13 +138,13 @@ State PollHost(const State& base) {
     // turn (right stick right). Read at most every 100 ms.
     if (const char* padFile = std::getenv("APS5_AUTO_PAD_FILE"); padFile != nullptr && *padFile != '\0') {
         static std::uint32_t held = 0;
-        static float walk = 0.0f, turn = 0.0f;
+        static float walk = 0.0f, turn = 0.0f, strafe = 0.0f;
         static auto lastRead = std::chrono::steady_clock::time_point{};
         const auto now = std::chrono::steady_clock::now();
         if (now - lastRead > std::chrono::milliseconds(100)) {
             lastRead = now;
             held = 0;
-            walk = turn = 0.0f;
+            walk = turn = strafe = 0.0f;
             if (std::FILE* f = std::fopen(padFile, "r")) {
                 char word[32];
                 while (std::fscanf(f, "%31s", word) == 1) {
@@ -160,6 +160,8 @@ State PollHost(const State& base) {
                     else if (w == "right") held |= kRight;
                     else if (w == "walk") walk = 1.0f;
                     else if (w == "turn") turn = 1.0f;
+                    else if (w == "sleft") strafe = -1.0f;   // left stick fully left (2D games walk on the stick, not the d-pad)
+                    else if (w == "sright") strafe = 1.0f;
                 }
                 std::fclose(f);
             }
@@ -167,6 +169,7 @@ State PollHost(const State& base) {
         b |= held;
         if (walk != 0.0f) l.y = walk;
         if (turn != 0.0f) r.x = turn;
+        if (strafe != 0.0f) l.x = strafe;
     }
 
     s.buttons = b;

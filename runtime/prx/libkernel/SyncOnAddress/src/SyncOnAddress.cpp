@@ -1,6 +1,10 @@
 // Ported from AnyPS5 core/libs/prx/libkernel/SyncOnAddress/src/SyncOnAddress.cpp (GPL-2.0, commit 5507642).
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <os/os_sync_wait_on_address.h>
 #include <cstdint>
 #include <limits>
 #include <list>
@@ -54,6 +58,67 @@ struct AddressWaiter {
 
 std::mutex g_waitersLock;
 std::unordered_map<std::uintptr_t, std::list<AddressWaiter*>> g_waiters;
+std::atomic<std::uint64_t> g_legacyWaiters{0};  // threads in the map-based wait (8/16-bit values, or futex off)
+
+// GX-FUTEX-NATIVE: 32/64-bit waits map onto the macOS futex (os_sync_wait_on_address, the same compare-and-block on
+// the guest word as FreeBSD umtx). The map-based path served every wait through ONE global mutex and signalled the
+// waiter's condition variable while holding it, so each woken worker immediately blocked on that mutex again: the
+// SoS main thread spent 10.7% of its time in WakeAddress (prof-walk2-20261105). 8/16-bit waits (no kernel support)
+// keep the map path. APS5_FUTEX_NATIVE=0 restores the map path for every size.
+bool FutexNative() {
+    static const bool on = [] {
+        const char* v = std::getenv("APS5_FUTEX_NATIVE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+// True when woken (or the value already differs, or a spurious return: callers re-check, as with umtx); false on timeout.
+template <class TValue>
+bool FutexWait(TValue* address, TValue expected, std::optional<std::uint64_t> deadlineNanos) {
+    static_assert(sizeof(TValue) == 4 || sizeof(TValue) == 8);
+    for (;;) {
+        int r;
+        if (!deadlineNanos) {
+            r = os_sync_wait_on_address(address, static_cast<std::uint64_t>(expected), sizeof(TValue), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+        } else {
+            const std::uint64_t now = TimedWait::NowNanos();
+            if (now >= *deadlineNanos) return std::atomic_ref<TValue>(*address).load() != expected;
+            r = os_sync_wait_on_address_with_timeout(address, static_cast<std::uint64_t>(expected), sizeof(TValue), OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, *deadlineNanos - now);
+        }
+        if (r >= 0) return true;
+        if (errno == ETIMEDOUT) {
+            // The libkernel clock decides (TimedWait contract): retry the remainder if the kernel woke us early.
+            if (TimedWait::NowNanos() < *deadlineNanos) continue;
+            return false;
+        }
+        return true;  // EINTR (spurious) / EFAULT: report woken, the guest re-checks its word
+    }
+}
+
+// Wakes up to `count` futex waiters on `key` (all for INT_MAX). The kernel keys a waiter by address AND the size it
+// waited with, and a wake of the other size reports ENOENT (not EINVAL: futex-hang-20261105, a 64-bit UMTX_OP_WAIT
+// never woken by a 4-byte wake), so both sizes are tried until `count` threads are woken.
+// Returns the number of threads woken (0 for wake-all: its count is not reported, and wake-all wakes the map path too).
+std::int32_t FutexWake(std::uintptr_t key, std::int32_t count, bool wakesAtLeastOne) {
+    void* address = reinterpret_cast<void*>(key);
+    if (count <= 0) {
+        if (!wakesAtLeastOne) return 0;
+        count = 1;
+    }
+    const bool all = count == std::numeric_limits<std::int32_t>::max();
+    std::int32_t woken = 0;
+    for (const std::size_t size : {std::size_t{8}, std::size_t{4}}) {
+        if (key % size != 0) continue;
+        if (all) {
+            os_sync_wake_by_address_all(address, size, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+            continue;
+        }
+        while (woken < count && os_sync_wake_by_address_any(address, size, OS_SYNC_WAKE_BY_ADDRESS_NONE) == 0) ++woken;
+        if (woken >= count) break;
+    }
+    return woken;
+}
 
 template <class TValue>
 bool IsAlignedAddress(std::uintptr_t address) {
@@ -62,9 +127,24 @@ bool IsAlignedAddress(std::uintptr_t address) {
 
 template <class TValue>
 bool WaitOnAddressUntil(TValue* address, TValue expected, std::optional<std::uint64_t> deadlineNanos, const void* caller) {
+    if constexpr (sizeof(TValue) == 4 || sizeof(TValue) == 8) {
+        if (FutexNative()) {
+            if (std::atomic_ref<TValue>(*address).load() != expected) return true;
+            const auto waitStart = std::chrono::steady_clock::now();
+            const bool woken = FutexWait(address, expected, deadlineNanos);
+            const auto waited = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart);
+            KernelTraceWait_nid_postfix("addr", caller, static_cast<std::uint64_t>(waited.count()), !woken);
+            return woken;
+        }
+    }
     const auto key = reinterpret_cast<std::uintptr_t>(address);
     std::unique_lock<std::mutex> lock(g_waitersLock);
+    // Counted BEFORE the value check (Dekker with WakeAddress's fence + count load): a waker that stored the new value
+    // and then saw no map-path waiter guarantees this check sees the new value.
+    g_legacyWaiters.fetch_add(1, std::memory_order_seq_cst);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     if (std::atomic_ref<TValue>(*address).load() != expected) {
+        g_legacyWaiters.fetch_sub(1, std::memory_order_relaxed);
         return true;
     }
 
@@ -87,6 +167,7 @@ bool WaitOnAddressUntil(TValue* address, TValue expected, std::optional<std::uin
             g_waiters.erase(key);
         }
     }
+    g_legacyWaiters.fetch_sub(1, std::memory_order_relaxed);
     lock.unlock();
     KernelTraceWait_nid_postfix("addr", caller, static_cast<std::uint64_t>(waited.count()), !woken);
     return woken;
@@ -99,6 +180,20 @@ int WaitOnAddress(TValue* address, TValue expected, const KernelUseconds* timeou
 }
 
 void WakeAddress(std::uintptr_t key, std::int32_t count, bool wakesAtLeastOne) {
+    if (FutexNative()) {
+        const std::int32_t woken = FutexWake(key, count, wakesAtLeastOne);
+        // The map path wakes only the remainder (codex review: a 64-bit futex waiter and an 8-bit map waiter on one
+        // address must not both return for a wake of one).
+        if (woken > 0 && count != std::numeric_limits<std::int32_t>::max()) {
+            if (count <= woken) return;
+            count -= woken;
+            wakesAtLeastOne = false;
+        }
+        // Map-path waiters (8/16-bit) are counted before they check the value; the guest stored the new value before
+        // this wake, so after the fence a waiter not counted here is guaranteed to see the new value and not block.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (g_legacyWaiters.load(std::memory_order_relaxed) == 0) return;
+    }
     std::lock_guard<std::mutex> lock(g_waitersLock);
     const auto entry = g_waiters.find(key);
     if (entry == g_waiters.end()) {
