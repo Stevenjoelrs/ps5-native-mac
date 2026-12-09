@@ -13,8 +13,10 @@ Metal traduce los comandos de GPU. Sin Rosetta, sin JIT de CPU, sin emulador y s
 > pertenecen a sus dueños.
 
 > [!NOTE]
-> Probado en un Apple M5 con 16 GB y macOS 26. Se requiere Apple Silicon y macOS 26; otras configuraciones no están
-> probadas. Los módulos recompilados de un juego grande ocupan varios GB (3,7 GB para Sons of Sparta).
+> Probado en un **MacBook Air (Mac17,3) con Apple M5**, 10 núcleos de CPU (4 de rendimiento y 6 de eficiencia), GPU de
+> 8 núcleos, 16 GB de RAM y pantalla Liquid Retina de 2560×1664, con **macOS 27.2.1**. Se requiere Apple Silicon y
+> macOS 26 o posterior; otras configuraciones no están probadas. Los módulos recompilados de un juego grande ocupan
+> varios GB (3,7 GB para Sons of Sparta).
 
 ![God of War: Sons of Sparta](assets/cyclops.gif)
 
@@ -24,8 +26,20 @@ Metal traduce los comandos de GPU. Sin Rosetta, sin JIT de CPU, sin emulador y s
 
 | Juego | Motor | Estado |
 |---|---|---|
-| God of War: Sons of Sparta (PPSA28997) | Unity IL2CPP, 2D | De principio a fin. Menús a ~60 fps, combate a ~46 fps con render interno 1080p. Audio y vibración de DualShock 4 funcionan. Queda un fallo conocido en la transición muerte→respawn (pantalla negra), documentado en las notas. |
+| God of War: Sons of Sparta (PPSA28997) | Unity IL2CPP, 2D | De principio a fin. **60 fps con la máquina fría, sin bajones**, con render interno 1080p. Audio y vibración de DualShock 4 funcionan. Queda un fallo conocido en la transición muerte→respawn (pantalla negra), documentado en las notas. |
 | Silent Hill: The Short Message (PPSA10112) | Unreal Engine 4.27 | Arranca y renderiza en juego, pero a pocos fps. En progreso. |
+
+## Rendimiento en este equipo
+
+MacBook Air (Mac17,3) con Apple M5: 10 núcleos de CPU (4 de rendimiento y 6 de eficiencia), GPU de 8 núcleos,
+16 GB de RAM, pantalla Liquid Retina de 2560×1664 y macOS 27.2.1.
+
+| Juego | Ajuste | Rendimiento |
+|---|---|---|
+| God of War: Sons of Sparta | Render interno 1080p (`SOS_SCALE=0.5`) | **60 fps con la máquina fría, sin bajones** (59,9–60,0 en el contador de la ventana) |
+
+Sesión de referencia: ~9,8 GB de footprint del juego en 16 GB de RAM y 0 FATAL tras más de 1,5 h. El MacBook Air no
+tiene ventilador, así que el rendimiento sostenido depende del estado térmico: en frío mantiene los 60 fps.
 
 ## Cómo funciona
 
@@ -39,7 +53,7 @@ Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Requisitos
 
-- Mac con Apple Silicon, macOS 26 y Xcode con el toolchain de Metal (`xcodebuild -downloadComponent MetalToolchain`).
+- Mac con Apple Silicon, macOS 26 o posterior, y Xcode con el toolchain de Metal (`xcodebuild -downloadComponent MetalToolchain`).
 - CMake 3.20+, Ninja, Python 3 y zlib. Capstone se descarga al compilar `recomp`.
 - Para `gfx/metal`: un checkout de [AnyPS5](https://github.com/boykopovar/AnyPS5) (`-DANYPS5_ROOT`) y
   SPIRV-Headers/SPIRV-Tools.
