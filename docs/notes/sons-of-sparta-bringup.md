@@ -350,7 +350,8 @@ Next boot: `BIN=.../build/sos-launcher-stubs/shtsm-native .../scripts/sos-boot.s
   setjmp return point and to an LSDA-style landing pad give identical results):
   - recompc: a function that executes `mov rsp, [m]` makes its `ret`/unresolved indirect `jmp` a non-local transfer:
     `dispatch_pc = target, module_context_reserved (RecompCtx 0x378) = new rsp`, spill, return;
-  - every call site: `if (c->module_context_reserved) { if (!= rsp + 8) return; clear; goto L_unwind_land; }`;
+  - every call site: `if (c->module_context_reserved) { if (!= rsp + 8 [+ DW_CFA_GNU_args_size]) return; clear; goto L_unwind_land; }`
+    (stack-argument call sites: the unwinder pops the FDE's `DW_CFA_GNU_args_size` bytes before the landing pad; see section 17);
   - one landing block per function: reload the guest state, `switch (dispatch_pc - rb)` over every call return
     address and every landing-pad alias of the function, else `recomp_unwind_land` (runtime: resolve as recomp_resolve);
   - ps5link: `Ps5Elf::ehLandingPads()` walks .eh_frame_hdr -> FDE -> CIE ('zPLR') -> LSDA call-site table and writes
@@ -451,3 +452,71 @@ Ghost trails / white blow-out (root cause):
 * Scratch tree: build/scratch-ghost (worktree + the other session's gfx edits). build/ghost-metal holds the archives;
   build/sos-launcher-ghost is the launcher with the fix, the diag switches APS5_RECT_DIAG / _TARGET / _WIDTH / _FMT and
   APS5_RECT_CLEAR_NO_DS, and the stage-buffer readback. build/ghost-base is the baseline snapshot.
+
+## 16. Crackle under load: exact-FP mixer cost, GX-FP-NATIVE-AH0, thread QoS (12-07)
+
+Symptom: the FMOD mix distorts when a scene is heavy, and the same host shows it in other titles (RDR2 on another
+machine), so it tracks host load rather than a title-specific mixer bug.
+
+Root cause:
+* `APS5_FP_EXACT=1` (the old default) lowers every guest float op to an out-of-line `xf_*` helper. In the
+  `perfil-20261207-224909` sample (t200) the FMOD mixer thread spent ~55% of its time in those helpers; its push
+  gap reached 71 ms against a 45 ms ring (40 ms cushion + one 256-frame grain), so the device could pull silence.
+* `scePthreadSetprio`/`scePthreadSetaffinity` only stored the guest value; the host scheduler never saw the
+  title's priorities.
+
+Fixes (each with a kill switch):
+* `APS5_FP_EXACT=0 APS5_FP_AH=0` (`GX-FP-NATIVE-AH0`, now the `sos-boot.sh` default). AH=1 is the section 11 bug;
+  AH=0 keeps native ARM FP and keeps clang host code correct. In `ah0live-20261207-230548` (280 s) the mixer has
+  zero `xf_*` samples, waits on its semaphore most of the sample, and the maximum push gap was 52 ms with
+  `underrun_ms=0.0`, `clamped_pushes=0` and no sample over full scale. Forest/combat windows ran 40-58 fps
+  (heaviest 20 s window 34). `APS5_FP_EXACT=1` restores the exact software path.
+* Guest priority -> macOS QoS (`QosForGuestPriority`, `Pthread/src/Thread.cpp`): <=449 UserInteractive, <=599
+  UserInitiated, <=700 Default, >700 Utility; applied at `scePthreadCreate` and on self `scePthreadSetprio`.
+  The FMOD mixer (prio 260) and feeder (256) now log `qos=1`; the launcher promotes the title thread too.
+  macOS has no persistent cross-thread QoS setter, so setting another thread returns Err::Unsupported.
+* Audio cushion 80 ms (`APS5_AUDIO_CUSHION_MS`, default 80; ring = cushion + depth*grain) plus the 0.95
+  `StereoLimiter` (97-frame lookahead, 0.15 ms attack, 100 ms release). The limiter has never engaged; the
+  cushion covers the 52-71 ms scheduler gaps.
+
+Caveats:
+* AH0 is native ARM FP, not bit-exact x86: NaN payload/sign, tininess-before-rounding under FTZ, and FZ flushing
+  inputs differ. SoS showed no symptom in these runs; `APS5_FP_EXACT=1` is the exact fallback.
+* Live shader compilation was off because `sos-boot.sh` pointed at the stale `build/shaderc-build/anyps5-shaderc`.
+  It now falls back to `gfx/build/shaderc/anyps5-shaderc`; `ah0live` compiled 6 variants (65-291 ms shaderc,
+  158-780 ms Metal) and reduced skipped draws from 7026 to 414.
+
+Repro:
+```
+BIN=$PWD/loader/build/native/shtsm-native MOD=$PWD/build/sos-mod/launch \
+APP0=$HOME/Games/God.of.War.Sons.of.Sparta-PPSA28997-USA-Game SHADERS=$PWD/build/shaders-sos/variants.json \
+scripts/sos-boot.sh ah0 280 APS5_AUDIO_DEBUG=1 APS5_TRACE_THREADS=1 APS5_TRACE_FLIP=1 APS5_FP_EXACT=0 APS5_FP_AH=0
+```
+Look for `[fp-native] ... AH=0`, `[thread] create "FMOD mixer thread" prio=260 qos=1`, `[audio-master] ...
+underrun_ms=0.0`, and `[gpu] live shaders: on`. The old exact path is the baseline `perfil-20261207-224909`.
+
+## 17. Crash at ~24 min: DW_CFA_GNU_args_size on call sites with stack arguments (12-08)
+
+The manual run `bench/jugar-20261208-010756` ended at t1449 (63,404 flips, exit 134) with
+`ldr: FATAL guest function 0x10006454070: a non-local transfer (...) to pc 0x1000446490f rsp 0x1195c9af0`
+right after throw #16 (`System.NullReferenceException`). The target is landing pad `0x42ac90f` of
+`Il2cppUserAssemblies.sub_42ac590`; the LSDA call site `0x42ac818..0x42ac83e` contains one `call` at
+`0x42ac835` that passes 0x20 bytes of stack arguments. The FDE's CFI sets `DW_CFA_GNU_args_size = 32` over
+that range and the unwinder drops those bytes before entering the pad, so the target rsp is `rsp + 8 + 32`.
+The post-call check compared only `rsp + 8`, found no matching frame, and the transfer propagated through the
+whole eboot call chain to the host boundary.
+
+Fix:
+* `Ps5Elf::ehLandingPads(&callArgs)` now walks the CIE/FDE CFI instructions (including `DW_CFA_GNU_args_size`),
+  intersects the args-size spans with every LSDA call-site entry that has a landing pad, and ps5link writes
+  `<file>.csargs.txt`.
+* recompc `--call-args`: `emitCall` emits `rsp + 8 + N` when the `call` lies in one of those ranges.
+* The parser was checked against `Il2cppUserAssemblies.prx.sysv.elf`: it reports `0x42ac818..0x42ac83e args=32`,
+  exactly the FATAL call site. The IL2CPP table has 105 ranges / 105 distinct `call`s (58 with 32-byte stacks).
+  The shards contain 148 copies of those checks (overlapping function bodies): 147 were patched automatically and
+  `s_0441.c` by hand, to avoid regenerating the 7.5 GB of C. The dylib was relinked.
+* If the C is regenerated with the current ps5link/recompc it now contains the same checks, so the shard patch
+  is only a build-cache optimisation.
+
+The pads switch already contains `0x42ac90f` (`L_unwind_land` -> `L_42ac90f` -> `L_42ac91f`), so with the
+correct target rsp the resume enters the managed catch instead of aborting.
