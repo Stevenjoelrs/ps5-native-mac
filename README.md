@@ -1,126 +1,131 @@
-# PS5 native macOS port framework
+# ps5-native-mac — juegos de PS5 nativos en Apple Silicon
 
-An experimental framework for running PlayStation 5 games natively on Apple Silicon. PS5 executables are x86-64, and
-this project does not emulate them: an ahead-of-time static recompiler lifts the game's x86-64 code to C, which clang
-compiles to arm64 dylibs. A loader links the PS5 ELF/PRX modules, a host runtime implements the SCE system libraries,
-and a Metal backend translates the console's GPU command streams. Shaders are converted ahead of time (a variant the
-precompiled set lacks can be compiled once in the background, see below). There is no Rosetta, no CPU JIT, no CPU
-emulator and no MoltenVK or Vulkan at run time.
+Fork personal de [**error9098x/ps5-native-mac**](https://github.com/error9098x/ps5-native-mac), el framework
+experimental que ejecuta juegos de PlayStation 5 de forma nativa en Macs con Apple Silicon. No se emula la CPU: el
+ejecutable x86-64 se recompila estáticamente a C, clang lo convierte en dylibs arm64, un loader enlaza los módulos
+ELF/PRX, un runtime implementa las librerías del sistema (kernel, VideoOut, Pad, AudioOut, SaveData…) y un backend
+Metal traduce los comandos de GPU. Sin Rosetta, sin JIT de CPU, sin emulador y sin Vulkan en tiempo de ejecución.
 
 > [!CAUTION]
-> This repository contains **no game code, assets, firmware, keys or proprietary libraries**. You must own the game
-> and extract your own copy from your own console or a legally purchased package. Do not use distributed or pirated
-> copies; no support is given for piracy. This is a research and interoperability project. It is not affiliated with or
-> endorsed by Sony Interactive Entertainment or any game publisher. All trademarks belong to their owners.
+> Este repositorio no contiene código, assets, firmware, claves ni librerías del juego. Necesitas tu propia copia,
+> extraída de tu consola o de una compra legal. No se da soporte a copias piratas. Es un proyecto de investigación e
+> interoperabilidad, no afiliado ni respaldado por Sony Interactive Entertainment ni por los editores. Las marcas
+> pertenecen a sus dueños.
 
 > [!NOTE]
-> Tested on one machine only: Apple M5, 16 GB, macOS 26. Apple Silicon and macOS 26 are required; other configurations
-> are untested. The recompiled modules of a large title take several GB of disk (3.7 GB for Sons of Sparta).
+> Probado en un Apple M5 con 16 GB y macOS 26. Se requiere Apple Silicon y macOS 26; otras configuraciones no están
+> probadas. Los módulos recompilados de un juego grande ocupan varios GB (3,7 GB para Sons of Sparta).
 
-![God of War: Sons of Sparta running natively](assets/cyclops.gif)
+![God of War: Sons of Sparta](assets/cyclops.gif)
 
-*Boss fight, native build on Apple M5, 1080p; frame rate in the capture's title bar.*
+*Combate contra el jefe, build nativa en un M5 a 1080p interno; los fps se ven en la barra de título.*
 
-## Status
+## Estado
 
-| Title | Engine | Status |
+| Juego | Motor | Estado |
 |---|---|---|
-| God of War: Sons of Sparta (PPSA28997) | Unity IL2CPP, 2D | Runs end to end. Menus about 60 fps, boss fight about 46 fps at 1080p internal render. Audio and DualShock 4 rumble work. |
-| Silent Hill: The Short Message (PPSA10112) | Unreal Engine 4.27 | Boots and renders in game at single-digit to low double-digit fps. Work in progress. |
+| God of War: Sons of Sparta (PPSA28997) | Unity IL2CPP, 2D | De principio a fin. Menús a ~60 fps, combate a ~46 fps con render interno 1080p. Audio y vibración de DualShock 4 funcionan. Queda un fallo conocido en la transición muerte→respawn (pantalla negra), documentado en las notas. |
+| Silent Hill: The Short Message (PPSA10112) | Unreal Engine 4.27 | Arranca y renderiza en juego, pero a pocos fps. En progreso. |
 
-## How it works
+## Cómo funciona
 
-Each game module (the executable and its PRX libraries) is parsed, its code is discovered statically, and `recompc`
-lifts every function to C. The C is compiled with clang into an arm64 dylib that keeps the guest's memory layout, so
-guest pointers are host pointers. Calls into the system libraries cross a generated bridge into native implementations
-of libc, the kernel, VideoOut, Pad, AudioOut, SaveData and others. GPU work arrives as AGC/PM4 command buffers; the
-Metal backend decodes them, manages textures and render targets, and issues draws. Guest shaders (GCN/RDNA ISA) are
-translated offline to SPIR-V, then to Metal Shading Language, then to `.metallib`, and looked up by variant key at
-run time. Vulkan appears only as the intermediate shader IR. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+1. `recompc` (`recomp/`) traduce x86-64 a C, con SSE/AVX/MMX/x87 y landing pads de excepciones C++.
+2. `ps5link` y el loader (`loader/`) aplican relocaciones, resuelven imports por NID, TLS y el orden de módulos.
+3. El runtime (`runtime/`) implementa las librerías SCE, la memoria del invitado y el puente invitado/nativo.
+4. El backend Metal (`gfx/metal/`) procesa PM4, gestiona recursos y render targets, y emite los draws.
+5. `anyps5-shaderc` (`gfx/shaderc/`) convierte shaders GCN/RDNA a SPIR-V, MSL y `.metallib`.
 
-![Pipeline](assets/architecture.svg)
+Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-1. `recompc` (recomp/): x86-64 to C, with SSE/AVX/MMX/x87 lowering and C++ exception landing pads.
-2. `ps5link` and the loader (loader/): relocations, imports by NID, TLS, module dependency order.
-3. Host runtime (runtime/): SCE libraries, guest memory, threads, and the guest/native bridge.
-4. Metal backend (gfx/metal): PM4 command processor, resources, draws, presentation.
-5. `anyps5-shaderc` (gfx/shaderc): GCN/RDNA shader to SPIR-V to MSL to `.metallib`, offline.
+## Requisitos
 
-## Requirements
+- Mac con Apple Silicon, macOS 26 y Xcode con el toolchain de Metal (`xcodebuild -downloadComponent MetalToolchain`).
+- CMake 3.20+, Ninja, Python 3 y zlib. Capstone se descarga al compilar `recomp`.
+- Para `gfx/metal`: un checkout de [AnyPS5](https://github.com/boykopovar/AnyPS5) (`-DANYPS5_ROOT`) y
+  SPIRV-Headers/SPIRV-Tools.
+- Una copia del juego extraída por ti. [pkg-to-anyps5](https://github.com/awake-devel/pkg-to-anyps5) (GPL-3.0) es una
+  opción para paquetes propios; este repositorio no descifra nada.
 
-- Apple Silicon Mac, macOS 26, Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
-- CMake 3.20+, Ninja, Python 3, zlib. Capstone is fetched by the recomp build.
-- For `gfx/metal`: a checkout of [AnyPS5](https://github.com/boykopovar/AnyPS5) (passed as `-DANYPS5_ROOT`), plus
-  SPIRV-Headers/SPIRV-Tools (installed, or `-DANYPS5_SHADERC_FETCH_SPIRV_TOOLS=ON`).
-- The recomp test suites build an x86-64 guest with `zig cc` (`recomp/tools/zigcc`); without QEMU they use the stored
-  golden outputs.
-- A game dump you extracted yourself (see below).
+## Compilación
 
-## Building
-
-Each component has its own CMake project. The commands below are the flow the CMake files and
-[loader/docs/LAUNCHER.md](loader/docs/LAUNCHER.md) describe; paths are examples.
+Cada componente tiene su propio proyecto CMake. El flujo completo está en
+[loader/docs/LAUNCHER.md](loader/docs/LAUNCHER.md); en resumen (rutas de ejemplo):
 
 ```sh
-cmake -S recomp -B recomp/build -G Ninja && cmake --build recomp/build          # recompc
-(cd runtime && python3 prx/tools/gen_ninja.py && ninja -f build/prx/build.ninja macoslib)  # libruntime_prx.a
-cmake -S gfx/shaderc -B gfx/build/shaderc -G Ninja && cmake --build gfx/build/shaderc      # anyps5-shaderc
-cmake -S gfx/metal -B gfx/build/metal -G Ninja -DANYPS5_ROOT=/path/to/AnyPS5 \
-      -DANYPS5_SPIRV_HEADERS_INCLUDE=/path/to/spirv-headers/include && cmake --build gfx/build/metal
+cmake -S recomp -B recomp/build -G Ninja && cmake --build recomp/build
+(cd runtime && python3 prx/tools/gen_ninja.py && ninja -f build/prx/build.ninja macoslib)
+cmake -S gfx/shaderc -B gfx/build/shaderc -G Ninja && cmake --build gfx/build/shaderc
+cmake -S gfx/metal -B gfx/build/metal -G Ninja -DANYPS5_ROOT=/ruta/a/AnyPS5 \
+      -DANYPS5_SPIRV_HEADERS_INCLUDE=/ruta/a/spirv-headers/include && cmake --build gfx/build/metal
 cmake -S loader -B loader/build/native -G Ninja -DLDR_RECOMPC=$PWD/recomp/build/recompc \
       -DLDR_RECOMP_RUNTIME=$PWD/recomp/runtime -DLDR_PRX_ARCHIVE=$PWD/runtime/build/prx/macos/libruntime_prx.a \
       '-DLDR_GFX_ARCHIVES=<libanyps5_metal_driver.a>;<libanyps5_metal.a>;<libanyps5_metal_core.a>'
-ninja -C loader/build/native shtsm-native ps5link ldr-import-report             # add -DLDR_SOS_STUBS=ON for Sons of Sparta
+ninja -C loader/build/native shtsm-native ps5link ldr-import-report
 ```
 
-Then recompile your game's modules with `loader/tools/ldr/link_game.py <app dir> --out-dir DIR --ps5link PATH
---import-report PATH -- --manifest prx_manifest.tsv --recompc PATH --runtime-dir recomp/runtime ...` (flags after `--` go
-to `ps5link`; `ninja prx_manifest` in the loader build produces the manifest). Very large images (Unity's IL2CPP module
-is several GB of C) are compiled in shards; that flow and the shader harvest are written up in
-[docs/notes/sons-of-sparta-bringup.md](docs/notes/sons-of-sparta-bringup.md). The shard scheduler scripts are not part
-of this repository.
+Añade `-DLDR_SOS_STUBS=ON` al configurar el loader para Sons of Sparta. Para recompilar el juego usa
+`loader/tools/ldr/link_game.py` (los flags tras `--` van a `ps5link`). Los módulos IL2CPP grandes se compilan por
+fragmentos con `./sos-compilar-grandes.sh`, incluido en este fork.
 
-## Running a game
+## Ejecución
 
-Provide your own extracted game directory. One option for extracting a package you own is
-[pkg-to-anyps5](https://github.com/awake-devel/pkg-to-anyps5) by awake-devel (GPL-3.0); this project does not include it.
-Nothing here decrypts content; the loader refuses encrypted input.
+```sh
+./sos-arrancar.sh          # prueba de 5 min con pulsaciones automáticas de X
+./sos-arrancar.sh jugar    # sesión real, sin entradas automáticas (hasta 4 h)
+```
 
-`scripts/sos-boot.sh <label> <seconds>` is the watchdogged harness used for Sons of Sparta. It writes a
-`runtime.cfg` (`app0 = <your app0>`), starts the launcher, scripts a few Cross presses, screenshots periodically, and
-stops the game on a GPU hang, a flip stall or the time limit. It expects build outputs under `build/` (override with
-`BIN=`, `MOD=`, `SHADERS=`; set `APP0=` to your dump) and writes logs to `~/ps5-run/bench/`. Shader variants missing
-from the ahead-of-time manifest are dumped and, by default, compiled in the background (`APS5_LIVE_SHADERS=1`,
-`APS5_LIVE_SHADERC=<anyps5-shaderc>`; about 0.25 s each, the draw is skipped until then, so a new area does not stay
-black); `scripts/sos-harvest.sh` converts the dumps and extends the manifest permanently.
+El script prepara `~/ps5-run/runtime.cfg`, los kernels de Metal, el manifiesto de shaders y el compilador en vivo, y
+llama a `scripts/sos-boot.sh`. Los logs quedan en `~/ps5-run/bench/<etiqueta>-<fecha>/`. Variables útiles:
 
-## Repository layout
+- `GAME=` carpeta del juego; `SOS_SCALE=0.5` (1080p interno) o `0.33` (≈720p, puede romper la composición).
+- `SHOTS=0` sin capturas periódicas; `MANUAL=1` sin entradas automáticas.
+- `APS5_LIVE_SHADERS=1` compila en segundo plano los shaders que falten; `APS5_FP_EXACT=1` vuelve al camino FP exacto.
+- `APS5_AUDIO_DEBUG=1`, `APS5_TRACE_THREADS=1` y `APS5_TRACE_FLIP=1` para diagnóstico.
 
-| Path | Contents |
+## Mejoras de este fork
+
+Todo está documentado en [docs/notes/sons-of-sparta-bringup.md](docs/notes/sons-of-sparta-bringup.md):
+
+- **Crash de ~24 min resuelto** (sección 17). El unwinder aplica `DW_CFA_GNU_args_size` antes de entrar en un landing
+  pad; `ps5link`/`recompc` ahora comprueban `rsp + 8 + N` en los call sites con argumentos en pila. Validado con
+  0 FATAL durante más de 1,5 h.
+- **`GX-FP-NATIVE-AH0`** (sección 16). FP nativo ARM con `FPCR.AH=0` por defecto: elimina los helpers `xf_*` que
+  hacían perder granos al mezclador de FMOD. `APS5_FP_EXACT=1` sigue disponible como camino exacto.
+- **QoS de hilos** (sección 16). Las prioridades de `scePthreadCreate`/`scePthreadSetprio` se traducen a QoS de macOS;
+  el hilo del título y el mezclador van por delante de los workers bajo carga.
+- **Audio estable** (sección 16). Colchón de 80 ms (`APS5_AUDIO_CUSHION_MS`), limitador estéreo con lookahead de 2 ms
+  y techo 0,95, y promoción del hilo mezclador en el primer push.
+- **Vibración sin crash al salir** (`GX-PAD-RUMBLE`). Los motores CoreHaptics ya no se liberan desde sus propios
+  callbacks; el singleton sobrevive al teardown.
+- **Arranque y compilación**. `sos-arrancar.sh` y `sos-compilar-grandes.sh` cubren el flujo que el proyecto original
+  dejaba fuera (el scheduler de shards no estaba publicado).
+
+## Estructura
+
+| Ruta | Contenido |
 |---|---|
-| `recomp/` | `recompc`, the x86-64 to C lifter, and its runtime (`recomp_rt`, SIMD, x87) |
-| `loader/` | PS5 ELF/PRX parser, `ps5link`, module loader, launcher (`shtsm-native`) |
-| `runtime/` | Platform layer, guest/native bridge, SCE libraries (`prx/`) |
-| `gfx/metal/` | Metal backend (PM4 command processor, device layer, kernels) |
-| `gfx/shaderc/` | Offline shader pipeline to MSL and `.metallib` |
-| `difftest/` | Differential instruction corpus (8,097 cases) and TSO litmus tests |
-| `shared/` | `guest_state.h`, the guest CPU state shared by all components |
-| `scripts/`, `tools/` | Boot and harvest harnesses, small helpers |
-| `docs/` | Architecture, plan, notes, reports |
+| `recomp/` | `recompc`, el lifter x86-64→C y su runtime |
+| `loader/` | Parser ELF/PRX, `ps5link`, loader y launcher |
+| `runtime/` | Plataforma, puente invitado/nativo y librerías SCE (`prx/`) |
+| `gfx/metal/` | Backend Metal (PM4, recursos, draws, presentación) |
+| `gfx/shaderc/` | Pipeline de shaders a MSL y `.metallib` |
+| `difftest/` | Corpus diferencial de instrucciones y tests TSO |
+| `scripts/` | Arranque, recolección de shaders y utilidades |
+| `docs/` | Arquitectura, plan y notas de bring-up |
 
-## Documentation
+## Documentación
 
-[Architecture](docs/ARCHITECTURE.md) | [Design plan](docs/PLAN_NATIVE_MAC.md) | [Metal design](gfx/METAL_DESIGN.md) |
-[ABI bridge](runtime/ABI_BRIDGE.md) | [PRX audit](runtime/PRX_AUDIT.md) | [FP64 lowering](docs/F64_LOWERING.md) |
-[Difftest](difftest/README.md) | [Sons of Sparta bring-up](docs/notes/sons-of-sparta-bringup.md)
+[Arquitectura](docs/ARCHITECTURE.md) · [Plan](docs/PLAN_NATIVE_MAC.md) · [Diseño Metal](gfx/METAL_DESIGN.md) ·
+[Puente ABI](runtime/ABI_BRIDGE.md) · [Notas de Sons of Sparta](docs/notes/sons-of-sparta-bringup.md) ·
+[Cómo contribuir](AGENTS.md)
 
-## Contributing
+## Créditos y licencia
 
-Read [AGENTS.md](AGENTS.md) for the layout, build and test commands, conventions and safety rules. Never commit game
-files or anything derived from a game.
+- Proyecto original: [**error9098x/ps5-native-mac**](https://github.com/error9098x/ps5-native-mac). Sin su trabajo este
+  fork no existiría; el diseño y la mayor parte del código son suyos.
+- El runtime y parte de los gráficos derivan de [AnyPS5](https://github.com/boykopovar/AnyPS5) (GPL-2.0). Otras
+  referencias citadas en los headers: shadPS4 y Kyty.
+- [pkg-to-anyps5](https://github.com/awake-devel/pkg-to-anyps5) (GPL-3.0) para extraer paquetes propios.
+- Licencia GPL-2.0 ([LICENSE](LICENSE)); componentes de terceros y sus licencias en [NOTICE](NOTICE).
 
-## Credits and license
-
-The runtime and parts of the graphics code are based on [AnyPS5](https://github.com/boykopovar/AnyPS5) (GPL-2.0).
-This repository is licensed under GPL-2.0 ([LICENSE](LICENSE)); third-party components and their licenses are listed in
-[NOTICE](NOTICE). Maintainer: GitHub user `error9098x`.
+Fork mantenido por [Stevenjoelrs](https://github.com/Stevenjoelrs).
