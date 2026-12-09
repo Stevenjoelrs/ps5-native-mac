@@ -214,7 +214,9 @@ struct Rumble {
     std::chrono::steady_clock::time_point lastSend{};
     bool observing = false;
 };
-Rumble& R() { static Rumble r; return r; }
+// PX-PAD-RUMBLE: process lifetime, never destroyed. CoreHaptics' stop blocks run on its own dispatch
+// queue and can outlive static destruction; a destroyed Motor there crashes in objc_release.
+Rumble& R() { static Rumble* r = new Rumble(); return *r; }
 
 void StopMotor(Motor& m) {
     if (m.player) { [m.player stopAtTime:CHHapticTimeImmediate error:nil]; }
@@ -239,8 +241,10 @@ bool MakeMotor(Motor& m, GCController* c, GCHapticsLocality locality) {
     m.engine.playsHapticsOnly = YES;
     m.engine.autoShutdownEnabled = NO;
     Motor* mp = &m;
-    m.engine.resetHandler = ^{ std::lock_guard<std::recursive_mutex> lock(R().mutex); mp->player = nil; mp->running = false; mp->engine = nil; };
-    m.engine.stoppedHandler = ^(CHHapticEngineStoppedReason) { std::lock_guard<std::recursive_mutex> lock(R().mutex); mp->player = nil; mp->running = false; mp->engine = nil; };
+    // The handlers run while the engine stops or is being released. Clearing mp->engine here would release it
+    // again from inside its own stopAndWait (SIGSEGV in objc_release); DriveMotor/ResetMotor clear it outside.
+    m.engine.resetHandler = ^{ std::lock_guard<std::recursive_mutex> lock(R().mutex); mp->player = nil; mp->running = false; };
+    m.engine.stoppedHandler = ^(CHHapticEngineStoppedReason) { std::lock_guard<std::recursive_mutex> lock(R().mutex); mp->player = nil; mp->running = false; };
     NSError* err = nil;
     if (![m.engine startAndReturnError:&err]) { RumbleDiag("engine start failed", err.localizedDescription.UTF8String); m.engine = nil; return false; }
     CHHapticEventParameter* intensity = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
@@ -256,7 +260,10 @@ bool MakeMotor(Motor& m, GCController* c, GCHapticsLocality locality) {
 }
 void DriveMotor(Motor& m, GCController* c, GCHapticsLocality locality, std::uint8_t level) {
     if (level == 0) { StopMotor(m); return; }
-    if (!m.engine && !MakeMotor(m, c, locality)) return;
+    if (!m.engine || !m.player) {
+        if (m.engine) ResetMotor(m);  // a reset/stop handler dropped the player; rebuild outside the callback
+        if (!MakeMotor(m, c, locality)) return;
+    }
     NSError* err = nil;
     CHHapticDynamicParameter* p = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
                                                                                   value:level / 255.0f relativeTime:0];
