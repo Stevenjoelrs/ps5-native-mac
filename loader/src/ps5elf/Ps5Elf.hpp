@@ -145,7 +145,12 @@ public:
     // C++ landing pads: (FDE pc_begin, landing pad) for every LSDA call-site entry with a landing pad, from the
     // .eh_frame_hdr search table -> FDE -> CIE augmentation ('z', 'L', 'P', 'R') -> LSDA call-site table.
     // Malformed records are skipped (never a build failure: this only adds recompiler entry points).
-    std::vector<std::pair<uint64_t, uint64_t>> ehLandingPads() const;
+    // When callArgs is non-null it also receives each LSDA call-site range with the FDE's DW_CFA_GNU_args_size
+    // (the stack-argument bytes the unwinder pops before entering a landing pad), for recompc's post-call check.
+    struct CallSiteArgs {
+        uint64_t begin = 0, end = 0, args = 0;
+    };
+    std::vector<std::pair<uint64_t, uint64_t>> ehLandingPads(std::vector<CallSiteArgs>* callArgs = nullptr) const;
 
 private:
     void unwrapSelf();

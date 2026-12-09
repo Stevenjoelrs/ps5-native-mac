@@ -26,6 +26,7 @@ struct NormalizedImage {
     std::vector<uint8_t> bytes;
     std::vector<uint64_t> seeds;
     std::vector<std::pair<uint64_t, uint64_t>> landingPads;  // (function start, landing pad), recompc --landing-pads
+    std::vector<elf::Ps5Elf::CallSiteArgs> callArgs;         // LSDA call sites passing stack args, recompc --call-args
     unsigned symbols = 0, relocs = 0, sections = 0;
 };
 

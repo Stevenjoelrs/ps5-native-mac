@@ -648,7 +648,7 @@ std::vector<uint64_t> Ps5Elf::ehFrameFunctionStarts() const {
     return out;
 }
 
-std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads() const {
+std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads(std::vector<CallSiteArgs>* callArgs) const {
     std::vector<std::pair<uint64_t, uint64_t>> out;
     if (!ehFrameHdr_) return out;
     const uint64_t hdr = *ehFrameHdr_;
@@ -707,6 +707,54 @@ std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads() const {
         }
         return true;
     };
+    // Walk one CFI instruction stream (CIE initial instructions or an FDE body), tracking the location and
+    // DW_CFA_GNU_args_size in effect. Only args-size transitions are recorded; every other opcode is skipped.
+    auto cfiWalk = [&](uint64_t& ip, uint64_t end, uint64_t& cur, uint64_t& args,
+                       std::vector<std::pair<uint64_t, uint64_t>>& spans) -> bool {
+        while (ip < end) {
+            uint8_t op;
+            if (!rd(ip++, &op, 1)) return false;
+            const uint8_t hi = op & 0xc0, low = op & 0x3f;
+            if (hi == 0x40) { cur += low; continue; }  // advance_loc
+            if (hi == 0x80) { uint64_t v; if (!uleb(ip, v)) return false; continue; }  // offset
+            if (hi == 0xc0) continue;  // restore
+            switch (low) {
+                case 0x00: continue;  // nop
+                case 0x01: { uint64_t v; if (end - ip < 8 || !rd(ip, &v, 8)) return false; ip += 8; cur = v; continue; }
+                case 0x02: { uint8_t v; if (!rd(ip, &v, 1)) return false; ++ip; cur += v; continue; }
+                case 0x03: { uint16_t v; if (end - ip < 2 || !rd(ip, &v, 2)) return false; ip += 2; cur += v; continue; }
+                case 0x04: { uint32_t v; if (end - ip < 4 || !rd(ip, &v, 4)) return false; ip += 4; cur += v; continue; }
+                case 0x05: { uint64_t r, o; if (!uleb(ip, r) || !uleb(ip, o)) return false; continue; }
+                case 0x06: { uint64_t r; if (!uleb(ip, r)) return false; continue; }
+                case 0x07: { uint64_t r; if (!uleb(ip, r)) return false; continue; }
+                case 0x08: { uint64_t r; if (!uleb(ip, r)) return false; continue; }
+                case 0x09: { uint64_t r, n; if (!uleb(ip, r) || !uleb(ip, n)) return false; continue; }
+                case 0x0a: case 0x0b: continue;  // remember_state / restore_state
+                case 0x0c: { uint64_t r, o; if (!uleb(ip, r) || !uleb(ip, o)) return false; continue; }
+                case 0x0d: { uint64_t r; if (!uleb(ip, r)) return false; continue; }
+                case 0x0e: { uint64_t o; if (!uleb(ip, o)) return false; continue; }
+                case 0x0f: { uint64_t n; if (!uleb(ip, n) || n > end - ip) return false; ip += n; continue; }
+                case 0x10: { uint64_t r, n; if (!uleb(ip, r) || !uleb(ip, n) || n > end - ip) return false; ip += n; continue; }
+                case 0x11: { uint64_t r; int64_t o; if (!uleb(ip, r) || !sleb(ip, o)) return false; continue; }
+                case 0x12: { uint64_t r; int64_t o; if (!uleb(ip, r) || !sleb(ip, o)) return false; continue; }
+                case 0x13: { int64_t o; if (!sleb(ip, o)) return false; continue; }
+                case 0x14: { uint64_t r, o; if (!uleb(ip, r) || !uleb(ip, o)) return false; continue; }
+                case 0x15: { uint64_t r; int64_t o; if (!uleb(ip, r) || !sleb(ip, o)) return false; continue; }
+                case 0x16: { uint64_t r, n; if (!uleb(ip, r) || !uleb(ip, n) || n > end - ip) return false; ip += n; continue; }
+                case 0x2d: continue;  // GNU_window_save / AArch64 negate_ra_state
+                case 0x2e: {  // DW_CFA_GNU_args_size
+                    uint64_t v;
+                    if (!uleb(ip, v)) return false;
+                    args = v;
+                    spans.emplace_back(cur, v);
+                    continue;
+                }
+                case 0x2f: { uint64_t r, o; if (!uleb(ip, r) || !uleb(ip, o)) return false; continue; }
+                default: return false;
+            }
+        }
+        return true;
+    };
     uint8_t h[4];
     if (!rd(hdr, h, 4) || h[0] != 1 || h[2] == 0xff || h[3] == 0xff) return out;
     uint64_t pos = hdr + 4, ehFrame = 0, count = 0;
@@ -735,6 +783,9 @@ std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads() const {
         if (ver == 1) ++a; else if (!uleb(a, tmp)) continue;
         uint64_t augLen;
         if (!uleb(a, augLen)) continue;
+        const uint64_t cieEnd = cie + 4 + cieLen;
+        if (a > cieEnd || augLen > cieEnd - a) continue;
+        const uint64_t augEnd = a + augLen;
         uint8_t lsdaEnc = 0xff, fdeEnc = 0x00;
         bool ok = true;
         for (size_t k = 1; k < aug.size() && ok; ++k) {
@@ -751,8 +802,24 @@ std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads() const {
         // FDE body: pc_begin, pc_range (format of R, no application), aug length, LSDA pointer
         uint64_t b = fde + 8, pcBegin, pcRange, fAugLen, lsda;
         if (!ptr(fdeEnc, b, pcBegin) || !ptr(fdeEnc & 0x0f, b, pcRange) || !uleb(b, fAugLen)) continue;
+        if (pcRange > ~uint64_t(0) - pcBegin) continue;
         const uint64_t lsdaAt = b;
-        if (!ptr(lsdaEnc, b, lsda) || lsda == 0 || b > fdeEnd || lsdaAt + fAugLen > fdeEnd) continue;
+        if (lsdaAt > fdeEnd || fAugLen > fdeEnd - lsdaAt) continue;
+        const uint64_t fdeInstStart = lsdaAt + fAugLen;
+        if (!ptr(lsdaEnc, b, lsda) || lsda == 0) continue;
+        // DW_CFA_GNU_args_size in effect over each call site: parse the CIE initial instructions and the FDE
+        // body, then intersect the args-size spans with each protected call-site range.
+        std::vector<std::pair<uint64_t, uint64_t>> argsAt;  // (pc where the value takes effect, bytes)
+        if (callArgs) {
+            const uint64_t pcEnd = pcBegin + pcRange;
+            uint64_t ip = augEnd, cur = pcBegin, args = 0;
+            argsAt.emplace_back(pcBegin, 0);
+            if (!cfiWalk(ip, cieEnd, cur, args, argsAt)) continue;
+            ip = fdeInstStart;
+            cur = pcBegin;
+            if (!cfiWalk(ip, fdeEnd, cur, args, argsAt)) continue;
+            (void)pcEnd;
+        }
         // LSDA header
         uint64_t l = lsda, lpStart = pcBegin, ttype;
         uint8_t lpEnc, ttEnc, csEnc;
@@ -768,12 +835,32 @@ std::vector<std::pair<uint64_t, uint64_t>> Ps5Elf::ehLandingPads() const {
             if (!ptr(csEnc, l, start) || !ptr(csEnc, l, range) || !ptr(csEnc, l, lp) || !uleb(l, action)) break;
             if (lp != 0) {
                 const uint64_t pad = lpStart + lp;
-                if (pad >= pcBegin && pad < pcBegin + pcRange) out.emplace_back(pcBegin, pad);
+                if (pad >= pcBegin && pad < pcBegin + pcRange) {
+                    out.emplace_back(pcBegin, pad);
+                    const uint64_t csBegin = lpStart + start;
+                    if (callArgs && range && range <= ~uint64_t(0) - csBegin) {
+                        const uint64_t csEndAddr = csBegin + range;
+                        for (size_t i = 0; i < argsAt.size(); ++i) {
+                            const uint64_t sb = argsAt[i].first;
+                            const uint64_t se = i + 1 < argsAt.size() ? argsAt[i + 1].first : pcBegin + pcRange;
+                            if (!argsAt[i].second || se <= csBegin || sb >= csEndAddr) continue;
+                            callArgs->push_back({sb > csBegin ? sb : csBegin, se < csEndAddr ? se : csEndAddr, argsAt[i].second});
+                        }
+                    }
+                }
             }
         }
     }
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (callArgs) {
+        std::sort(callArgs->begin(), callArgs->end(), [](const CallSiteArgs& a, const CallSiteArgs& b) {
+            return a.begin != b.begin ? a.begin < b.begin : a.end < b.end;
+        });
+        callArgs->erase(std::unique(callArgs->begin(), callArgs->end(), [](const CallSiteArgs& a, const CallSiteArgs& b) {
+            return a.begin == b.begin && a.end == b.end && a.args == b.args;
+        }), callArgs->end());
+    }
     return out;
 }
 

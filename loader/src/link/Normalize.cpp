@@ -141,8 +141,11 @@ NormalizedImage normalizeForRecompc(const Ps5Elf& e, const std::map<std::string,
             if (auto w = e.wordAfterRelative(arr->vaddr + 8 * i)) seed(*w);
     if (ehSeeds) {
         for (uint64_t a : e.ehFrameFunctionStarts()) seed(a);
-        for (const auto& [fn, pad] : e.ehLandingPads())
+        std::vector<elf::Ps5Elf::CallSiteArgs> callArgs;
+        for (const auto& [fn, pad] : e.ehLandingPads(&callArgs))
             if (e.isExecAddr(fn) && e.isExecAddr(pad)) out.landingPads.emplace_back(fn, pad);
+        for (const auto& c : callArgs)
+            if (c.args && e.isExecAddr(c.begin)) out.callArgs.push_back(c);
     }
     std::sort(out.seeds.begin(), out.seeds.end());
     out.seeds.erase(std::unique(out.seeds.begin(), out.seeds.end()), out.seeds.end());

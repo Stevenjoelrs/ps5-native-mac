@@ -948,8 +948,13 @@ void emitCall(Fn& F, const Insn& in, const std::string& targetExpr, bool direct,
     // Non-local transfer in flight (exception resume / longjmp, recomp_rt.h): this native frame returns unless its
     // guest frame is the target (post-call rsp == target rsp); then a plain return address continues here, anything
     // else (a landing pad) is entered through recomp_unwind_land. The guest state is already in the context.
+    // A call that passes stack arguments has DW_CFA_GNU_args_size bytes that the unwinder pops before the landing
+    // pad, so its guest frame post-call rsp is rsp + 8 + args (ps5link .csargs.txt).
+    const uint64_t stackArgs = F.prog->callArgsAt(in.addr);
     o << "  if (__builtin_expect(c->module_context_reserved != 0, 0)) {\n"
-      << "    if (c->module_context_reserved != rsp + 8) return;\n"
+      << "    if (c->module_context_reserved != rsp + 8";
+    if (stackArgs) o << " + " << stackArgs << "ull";
+    o << ") return;\n"
       << "    c->module_context_reserved = 0; goto L_unwind_land;\n"
       << "  }\n";
     fill(F);

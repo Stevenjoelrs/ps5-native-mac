@@ -20,7 +20,7 @@
 using namespace recomp;
 
 static void usage() {
-    std::cerr << "usage: recompc <input.elf> -o <out.c> [--seed 0xADDR]... [--seeds-file FILE]... [--listing <file>] [--allow-unsupported]\n"
+    std::cerr << "usage: recompc <input.elf> -o <out.c> [--seed 0xADDR]... [--seeds-file FILE]... [--landing-pads FILE] [--call-args FILE] [--listing <file>] [--allow-unsupported]\n"
                  "       recompc <input.elf> --inspect\n"
                  "       recompc <input.elf> --link-inspect [--export-image image.esbak]... [--missing-output file]\n"
                  "  --prefix IDENTIFIER prefixes generated symbols so eboot and PRX outputs can link together.\n"
@@ -34,6 +34,7 @@ int main(int argc, char** argv) {
     std::vector<uint64_t> seeds;
     std::vector<std::string> seedFiles;
     std::string padsFile;
+    std::string callArgsFile;
     bool allowUnsupported = false;  // debugging aid only; never used for shipping builds
     bool inspect = false;
     bool linkInspect = false;
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed" && i + 1 < argc) seeds.push_back(std::strtoull(argv[++i], nullptr, 0));
         else if (a == "--seeds-file" && i + 1 < argc) seedFiles.push_back(argv[++i]);
         else if (a == "--landing-pads" && i + 1 < argc) padsFile = argv[++i];
+        else if (a == "--call-args" && i + 1 < argc) callArgsFile = argv[++i];
         else if (a == "--listing" && i + 1 < argc) listing = argv[++i];
         else if (a == "--prefix" && i + 1 < argc) symbolPrefix = argv[++i];
         else if (a == "--allow-unsupported") allowUnsupported = true;
@@ -129,6 +131,21 @@ int main(int argc, char** argv) {
             while (pf >> fn >> pad) { pads[std::strtoull(fn.c_str(), nullptr, 0)].push_back(std::strtoull(pad.c_str(), nullptr, 0)); ++n; }
             std::cerr << "recompc: " << n << " landing pads in " << pads.size() << " functions\n";
             prog.setLandingPads(std::move(pads));
+        }
+        if (!callArgsFile.empty()) {
+            std::ifstream cf(callArgsFile);
+            if (!cf) { std::cerr << "recompc: cannot read --call-args " << callArgsFile << "\n"; return 1; }
+            std::vector<CallSiteArgs> cs;
+            std::string b, e, a;
+            while (cf >> b >> e >> a) {
+                CallSiteArgs c;
+                c.begin = std::strtoull(b.c_str(), nullptr, 0);
+                c.end = std::strtoull(e.c_str(), nullptr, 0);
+                c.args = std::strtoull(a.c_str(), nullptr, 0);
+                if (c.end > c.begin && c.args) cs.push_back(c);
+            }
+            std::cerr << "recompc: " << cs.size() << " call sites with stack arguments\n";
+            prog.setCallArgs(std::move(cs));
         }
         prog.discover(seeds);
         for (const auto& w : prog.warnings()) std::cerr << "warning: 0x" << std::hex << w.addr << std::dec << ": " << w.msg << "\n";

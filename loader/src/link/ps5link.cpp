@@ -225,6 +225,15 @@ int main(int argc, char** argv) {
             if (!pf) die("cannot write " + padsFile);
             for (const auto& [fn, pad] : norm.landingPads) pf << "0x" << std::hex << fn << " 0x" << pad << std::dec << "\n";
         }
+        // Protected calls that pass stack arguments: the unwinder pops DW_CFA_GNU_args_size bytes before entering
+        // the landing pad, so recompc's post-call non-local-transfer check must add them to the target rsp.
+        const std::string csargsFile = o.outDir + "/" + file + ".csargs.txt";
+        {
+            std::ofstream cf(csargsFile);
+            if (!cf) die("cannot write " + csargsFile);
+            for (const auto& c : norm.callArgs)
+                cf << "0x" << std::hex << c.begin << " 0x" << c.end << " 0x" << c.args << std::dec << "\n";
+        }
         std::string recompSource = cFile;
         if (!o.recompC.empty()) {
             validateRecompC(o.recompC);
@@ -232,7 +241,8 @@ int main(int argc, char** argv) {
             std::cerr << "ps5link: using precompiled translation " << o.recompC << "\n";
         } else {
             const std::string cmd = shellQuote(o.recompc) + " " + shellQuote(normFile) + " -o " + shellQuote(cFile) + " --listing " + shellQuote(listing) +
-                " --seeds-file " + shellQuote(seedsFile) + " --landing-pads " + shellQuote(padsFile) + " 2> " + shellQuote(cFile + ".log");
+                " --seeds-file " + shellQuote(seedsFile) + " --landing-pads " + shellQuote(padsFile) + " --call-args " + shellQuote(csargsFile) +
+                " 2> " + shellQuote(cFile + ".log");
             const int rc = run(cmd, o.verbose);
             std::ifstream log(cFile + ".log");
             std::cerr << log.rdbuf();

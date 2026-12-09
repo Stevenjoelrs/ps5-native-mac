@@ -5,6 +5,7 @@
 #include "Disasm.hpp"
 #include "Elf.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -13,6 +14,13 @@
 #include <vector>
 
 namespace recomp {
+
+// One LSDA call-site range whose calls pass stack arguments (ps5link .csargs.txt / recompc --call-args):
+// the unwinder pops DW_CFA_GNU_args_size bytes before entering the landing pad, so the post-call check
+// compares the target rsp against rsp + 8 + args.
+struct CallSiteArgs {
+    uint64_t begin = 0, end = 0, args = 0;
+};
 
 struct JumpTable {
     uint64_t jumpAddr = 0;   // address of the indirect jmp
@@ -80,6 +88,19 @@ public:
     // C++ landing pads by function start (ps5link .lpads.txt): explored with their function and made interior
     // entries (aliases) so an exception resume can dispatch to them (recomp_unwind_land).
     void setLandingPads(std::map<uint64_t, std::vector<uint64_t>> pads) { landingPads_ = std::move(pads); }
+    // LSDA call sites that pass stack arguments (recompc --call-args), sorted by begin; returns the
+    // DW_CFA_GNU_args_size in effect at a call, or 0 when the call is not a protected call site.
+    void setCallArgs(std::vector<CallSiteArgs> v) {
+        std::sort(v.begin(), v.end(), [](const CallSiteArgs& a, const CallSiteArgs& b) { return a.begin < b.begin; });
+        callArgs_ = std::move(v);
+    }
+    uint64_t callArgsAt(uint64_t pc) const {
+        auto it = std::upper_bound(callArgs_.begin(), callArgs_.end(), pc,
+                                   [](uint64_t p, const CallSiteArgs& c) { return p < c.begin; });
+        if (it == callArgs_.begin()) return 0;
+        --it;
+        return pc < it->end ? it->args : 0;
+    }
     size_t landingPadAliases() const { return landingPadAliases_; }
     const std::vector<Diagnostic>& errors() const { return errors_; }
     const std::vector<Diagnostic>& warnings() const { return warnings_; }
@@ -100,6 +121,7 @@ private:
     std::map<uint64_t, Function> funcs_;
     std::map<uint64_t, uint64_t> aliases_; // interior guest address -> function entry
     std::map<uint64_t, std::vector<uint64_t>> landingPads_;
+    std::vector<CallSiteArgs> callArgs_;
     size_t landingPadAliases_ = 0;
     std::set<uint64_t> seeds_;
     std::map<uint64_t, Insn> decodeCache_;
