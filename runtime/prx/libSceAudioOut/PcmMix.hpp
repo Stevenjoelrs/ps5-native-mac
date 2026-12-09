@@ -31,6 +31,22 @@ void MixToStereo(const void* src, bool int16, const StereoFold& fold, const std:
 // Clamps a mixed buffer to [-1, 1] (the device clips harder than a clamp; NaN becomes 0).
 void ClampStereo(float* samples, std::uint32_t count);
 
+// PX-AUDIO-MASTER: lookahead peak limiter for the final stereo mix. The PS5 runs a system mastering
+// compressor/limiter after the port mix (sceAudioOut2Mastering*); without it, stacked effects (orb
+// pickups, explosions) sum past full scale and ClampStereo turns the overload into hard distortion.
+// The delay line also gives the envelope time to duck before the peak reaches the output.
+// APS5_AUDIO_LIMITER=0 restores the bare clamp.
+struct StereoLimiter {
+    static constexpr std::uint32_t kWindow = 97;  // 2 ms at 48 kHz, one extra so the peak survives its own delay
+    static constexpr float kThreshold = 0.95f;    // about -0.45 dBFS
+    float delay[2 * kWindow] = {};
+    float peak[kWindow] = {};
+    std::uint32_t pos = 0;
+    float gain = 1.0f;
+    // Limits `frames` interleaved stereo frames in place. `sample_rate` sets the envelope times.
+    void Process(float* interleaved, std::uint32_t frames, std::uint32_t sample_rate);
+};
+
 // Source order of the SCE "STD" 8-channel layout (AnyPS5 STD_8CH_MAP): canonical Ls/Rs come from source
 // channels 6/7 and Lb/Rb from 4/5.
 inline constexpr std::uint8_t kStd8ChOrder[8] = {0, 1, 2, 3, 6, 7, 4, 5};

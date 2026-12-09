@@ -61,4 +61,27 @@ void ClampStereo(float* samples, std::uint32_t count) {
     }
 }
 
+void StereoLimiter::Process(float* interleaved, std::uint32_t frames, std::uint32_t sample_rate) {
+    const float attack = 1.0f - std::exp(-1.0f / (static_cast<float>(sample_rate) * 0.00015f));  // 0.15 ms
+    const float release = 1.0f - std::exp(-1.0f / (static_cast<float>(sample_rate) * 0.100f));    // 100 ms
+    for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        float left = interleaved[2 * frame];
+        float right = interleaved[2 * frame + 1];
+        if (!std::isfinite(left)) left = 0.0f;
+        if (!std::isfinite(right)) right = 0.0f;
+        peak[pos] = std::max(std::fabs(left), std::fabs(right));
+        float loudest = 0.0f;
+        for (const float p : peak) loudest = std::max(loudest, p);
+        const float target = loudest > kThreshold ? kThreshold / loudest : 1.0f;
+        gain += (target - gain) * (target < gain ? attack : release);
+        const float out_left = delay[2 * pos];
+        const float out_right = delay[2 * pos + 1];
+        delay[2 * pos] = left;
+        delay[2 * pos + 1] = right;
+        interleaved[2 * frame] = out_left * gain;
+        interleaved[2 * frame + 1] = out_right * gain;
+        pos = pos + 1 == kWindow ? 0 : pos + 1;
+    }
+}
+
 }  // namespace rt::audio

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include "platform/audio.hpp"
+#include "platform/thread.hpp"
 #include "prx/libSceAudioOut/PcmMix.hpp"
 #include "prx/libScePad/Pad.hpp"
 
@@ -144,7 +146,24 @@ struct MasteringStates {
 constexpr std::uint32_t kSampleRate = 48000;
 constexpr std::uint32_t kDefaultGrain = 512;
 constexpr std::uint32_t kDefaultQueueDepth = 4;
-constexpr std::uint32_t kCushionFrames = kSampleRate * 40 / 1000;  // 40 ms ahead of the title's queue
+
+// PX-AUDIO-CUSHION: host-stream slack ahead of the title's queue. The title's mixer thread competes with
+// rendering; this slack is what keeps the device fed while a frame hitches, which is audible as crackle.
+// 40 ms was the old fixed value; APS5_AUDIO_CUSHION_MS overrides it (0 disables the cushion, max 500).
+std::uint32_t CushionFrames() {
+    static const std::uint32_t frames = [] {
+        const char* e = std::getenv("APS5_AUDIO_CUSHION_MS");
+        const long ms = e != nullptr && *e != '\0' ? std::atol(e) : 80;
+        const long clamped = std::clamp(ms, 0L, 500L);
+        return static_cast<std::uint32_t>(kSampleRate * clamped / 1000);
+    }();
+    return frames;
+}
+
+bool AudioDebug() {
+    static const bool on = [] { const char* e = std::getenv("APS5_AUDIO_DEBUG"); return e && e[0] != '0'; }();
+    return on;
+}
 constexpr std::size_t kContextsMax = 16;
 constexpr std::size_t kPortsMax = 256;
 constexpr std::uint32_t kAttributePcm = 0;
@@ -169,6 +188,7 @@ struct Context {
     std::mutex push_lock;
     bool alive = true;  // guarded by push_lock
     std::vector<float> mix;  // grain stereo frames, used under push_lock
+    rt::audio::StereoLimiter limiter;  // used under push_lock
 };
 
 struct Port {
@@ -272,7 +292,7 @@ int APS5_VABI AudioOut2ContextCreate_nid_postfix(const ContextParam* params, voi
     context->grain = params->num_grains == 0 ? kDefaultGrain : params->num_grains;
     context->depth = params->queue_depth == 0 ? kDefaultQueueDepth : params->queue_depth;
     if (context->grain > kSampleRate || context->depth > 64) return SCE_AUDIO_OUT2_ERROR_INVALID_PARAM;
-    context->cushion = (kCushionFrames + context->grain - 1) / context->grain * context->grain;
+    context->cushion = (CushionFrames() + context->grain - 1) / context->grain * context->grain;
     context->mix.assign(static_cast<std::size_t>(context->grain) * 2, 0.0f);
     {
         std::lock_guard lock(g_mutex);
@@ -299,6 +319,12 @@ int APS5_VABI AudioOut2ContextCreate_nid_postfix(const ContextParam* params, voi
     }
     context->handle = g_next_context++;
     *ctx = context->handle;
+    if (AudioDebug()) {
+        std::fprintf(stderr, "[audio-ctx] handle=%llu grain=%u depth=%u cushion=%u (%.1f ms) ring=%u frames\n",
+                     static_cast<unsigned long long>(context->handle), context->grain, context->depth, context->cushion,
+                     static_cast<double>(context->cushion) / kSampleRate * 1000.0,
+                     context->cushion + context->depth * context->grain);
+    }
     g_contexts.emplace(context->handle, std::move(context));
     return 0;
 }
@@ -333,6 +359,15 @@ int APS5_VABI AudioOut2ContextAdvance_nid_postfix(ContextHandle ctx) {
 int APS5_VABI AudioOut2ContextPush_nid_postfix(ContextHandle ctx, std::uint32_t blocking) {
     auto context = FindContext(ctx);
     if (!context) return SCE_AUDIO_OUT2_ERROR_INVALID_PARAM;
+    // PX-AUDIO-THREAD: the caller is the title's mixer thread, and the output clock waits on it. Unity's
+    // FMOD thread does not always raise its own priority, and a default-QoS mixer misses grain deadlines
+    // under load (audible crackle). Promote it once; APS5_AUDIO_THREAD_QOS=0 disables.
+    static const bool promote_thread = [] { const char* e = std::getenv("APS5_AUDIO_THREAD_QOS"); return !(e && e[0] == '0'); }();
+    static thread_local bool promoted = false;
+    if (promote_thread && !promoted) {
+        promoted = true;
+        rt::platform::SetCurrentThreadQos(rt::platform::ThreadQos::UserInteractive);
+    }
     std::lock_guard push(context->push_lock);
     if (!context->alive) return SCE_AUDIO_OUT2_ERROR_INVALID_PARAM;
     if (QueueLevel(*context) >= context->depth) {
@@ -353,7 +388,52 @@ int APS5_VABI AudioOut2ContextPush_nid_postfix(ContextHandle ctx, std::uint32_t 
             }
         }
     }
+    // PX-AUDIO-MASTER: the PS5 mastering stage is a system limiter; emulate its ceiling here so a burst of
+    // simultaneous effects does not hit ClampStereo's hard clip. APS5_AUDIO_LIMITER=0 restores the bare clamp.
+    static const bool limiter_on = [] { const char* e = std::getenv("APS5_AUDIO_LIMITER"); return !(e && e[0] == '0'); }();
+    const bool audio_debug = AudioDebug();
+    float pre_peak = 0.0f;
+    std::uint32_t pre_clipped = 0;
+    if (audio_debug) {
+        for (std::uint32_t i = 0; i < context->grain * 2; ++i) {
+            const float v = std::fabs(context->mix[i]);
+            if (!std::isfinite(v)) continue;
+            pre_peak = std::max(pre_peak, v);
+            pre_clipped += v > 1.0f ? 1u : 0u;
+        }
+    }
+    if (limiter_on) context->limiter.Process(context->mix.data(), context->grain, kSampleRate);
     rt::audio::ClampStereo(context->mix.data(), context->grain * 2);
+    if (audio_debug) {
+        static std::uint64_t pushes = 0;
+        static std::uint64_t clipped_pushes = 0;
+        static auto last_push = std::chrono::steady_clock::now();
+        static std::uint32_t max_gap_ms = 0;
+        static std::uint64_t late_pushes = 0;
+        const auto now = std::chrono::steady_clock::now();
+        const auto gap_ms = static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_push).count());
+        last_push = now;
+        max_gap_ms = std::max(max_gap_ms, gap_ms);
+        const std::uint32_t grain_ms = context->grain * 1000 / kSampleRate;
+        if (gap_ms > grain_ms + 8) ++late_pushes;
+        ++pushes;
+        if (pre_peak > 1.0f) {
+            if (clipped_pushes < 200)
+                std::fprintf(stderr, "[audio-master] push %llu peak %.3f (%u samples over full scale) -> gain %.3f\n",
+                             static_cast<unsigned long long>(pushes), pre_peak, pre_clipped, context->limiter.gain);
+            ++clipped_pushes;
+        }
+        if (pushes % 2000 == 0) {
+            const auto stats = rt::platform::AudioStreamGetStats(context->stream);
+            std::fprintf(stderr, "[audio-master] pushes=%llu clamped_pushes=%llu underrun_ms=%.1f max_gap_ms=%u late_pushes=%llu\n",
+                         static_cast<unsigned long long>(pushes), static_cast<unsigned long long>(clipped_pushes),
+                         static_cast<double>(stats.underrun_frames) / kSampleRate * 1000.0, max_gap_ms,
+                         static_cast<unsigned long long>(late_pushes));
+            max_gap_ms = 0;
+            late_pushes = 0;
+        }
+    }
     {
         // GX-HAPTIC-RUMBLE: DualSense haptics are an audio stream (the vibration port, type 6). Titles that rumble through audio
         // (Unity PS5 'Gamepad DSP Feeder' + FMOD ControllerVibration banks) never call scePadSetVibration. Peak per channel
@@ -447,6 +527,10 @@ int APS5_VABI AudioOut2PortCreate_nid_postfix(ContextHandle ctx, const PortParam
     if (!KnownUser(params->user_handle)) return SCE_AUDIO_OUT2_ERROR_INVALID_PARAM;
     if (g_ports.size() >= kPortsMax) return SCE_AUDIO_OUT2_ERROR_PORT_FULL;
     const PortHandle handle = g_next_port++;
+    if (AudioDebug()) {
+        std::fprintf(stderr, "[audio-port] type=0x%x channels=%u int16=%d std=%d object=%d freq=%u\n", entry.type, entry.channels,
+                     entry.int16 ? 1 : 0, entry.std_layout ? 1 : 0, entry.object ? 1 : 0, params->sampling_freq);
+    }
     g_ports.emplace(handle, std::move(entry));
     *port = handle;
     return 0;
