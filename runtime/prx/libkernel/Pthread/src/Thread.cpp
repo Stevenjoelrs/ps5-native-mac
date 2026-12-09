@@ -56,6 +56,22 @@ static constexpr std::size_t THREAD_NAME_CAPACITY = 32;
 // not a guest function. Guest pushes always store 0 there.
 static constexpr int CLEANUP_NATIVE_ROUTINE = 0x5654414e;  // 'NATV'
 
+// PX-THREAD-QOS: PS5 priorities run 256 (highest) .. 767 (lowest), 700 is the default (Attr.cpp). Map the
+// bands onto macOS QoS so a title's time-critical mixer/render thread is not descheduled behind worker
+// threads when the machine is loaded; that starvation is audible as crackle (the mixer misses grains).
+static rt::platform::ThreadQos QosForGuestPriority(int priority) {
+    if (priority < 256) return rt::platform::ThreadQos::Default;  // titles that pass 0: no request, not highest
+    if (priority <= 449) return rt::platform::ThreadQos::UserInteractive;
+    if (priority <= 599) return rt::platform::ThreadQos::UserInitiated;
+    if (priority <= 700) return rt::platform::ThreadQos::Default;
+    return rt::platform::ThreadQos::Utility;
+}
+
+static bool TraceThreads() {
+    static const bool on = [] { const char* e = std::getenv("APS5_TRACE_THREADS"); return e && e[0] != '0'; }();
+    return on;
+}
+
 struct ThreadArgs {
     PthreadEntry entry;
     void* arg;
@@ -597,6 +613,11 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     rt::platform::ThreadOptions options;
     options.stack_size = hostStack;
     options.name = name;
+    options.qos = QosForGuestPriority(p->priority.load(std::memory_order_relaxed));
+    if (TraceThreads()) {
+        std::fprintf(stderr, "[thread] create \"%s\" prio=%d qos=%u stack=%zu\n", name != nullptr ? name : "",
+                     p->priority.load(std::memory_order_relaxed), static_cast<unsigned>(options.qos), p->stackSize);
+    }
     // The new thread starts with every signal blocked and installs the creator's mask itself (RunThread).
     sigset_t allSignals;
     sigfillset(&allSignals);
@@ -797,6 +818,14 @@ void APS5_VABI scePthreadTestcancel() {
 int APS5_VABI scePthreadSetprio(Pthread thread, int prio) {
     if (!thread) return SCE_KERNEL_ERROR_EINVAL;
     thread->priority.store(prio, std::memory_order_relaxed);
+    // PX-THREAD-QOS: a title raises its mixer thread from inside it (FMOD/Unity do); honour that on the host.
+    if (thread == scePthreadSelf()) {
+        const auto qos = QosForGuestPriority(prio);
+        rt::platform::SetCurrentThreadQos(qos);
+        if (TraceThreads()) std::fprintf(stderr, "[thread] setprio self prio=%d qos=%u\n", prio, static_cast<unsigned>(qos));
+    } else if (TraceThreads()) {
+        std::fprintf(stderr, "[thread] setprio other prio=%d (host class unchanged)\n", prio);
+    }
     return SCE_OK;
 }
 

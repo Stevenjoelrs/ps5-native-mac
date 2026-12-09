@@ -31,6 +31,7 @@
 
 #include "ldr/loader.h"
 #include "ldr/prx_bridge.hpp"
+#include "platform/thread.hpp"
 #include "prx/libSceVideoOut/include/CocoaDisplayHost.hpp"
 #include "prx/common/include/rt/mounts.hpp"
 #include "shtsm_rhi_trace.hpp"
@@ -228,6 +229,8 @@ int main(int argc, char** argv) {
 
         std::atomic<int> result{-1};
         std::thread title([&] {
+            // PX-THREAD-QOS: the guest's main/render thread is the one the frame clock waits on.
+            rt::platform::SetCurrentThreadQos(rt::platform::ThreadQos::UserInteractive);
             int status = 1;
             try {
                 status = RunTitle(options);

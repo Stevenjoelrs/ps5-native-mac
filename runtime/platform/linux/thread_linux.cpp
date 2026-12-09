@@ -125,6 +125,13 @@ Status Thread::Detach() {
     return Status::Ok();
 }
 
+Status Thread::SetQos(ThreadQos qos) {
+    (void)qos;
+    return handle_ == 0 ? Status::Fail(Err::Invalid) : Status::Fail(Err::Unsupported);
+}
+
+void SetCurrentThreadQos(ThreadQos qos) { (void)qos; }
+
 std::uint64_t CurrentThreadId() { return static_cast<std::uint64_t>(::syscall(SYS_gettid)); }
 
 void SetCurrentThreadName(const char* name) {

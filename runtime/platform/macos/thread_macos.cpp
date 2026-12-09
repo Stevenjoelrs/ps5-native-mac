@@ -95,7 +95,7 @@ Status Thread::Create(const ThreadOptions& options, ThreadFn fn, void* arg, Thre
             return Status::Fail(Err::Invalid, e);
         }
     }
-    if (options.qos != ThreadQos::Default) pthread_attr_set_qos_class_np(&attr, HostQos(options.qos), 0);
+    pthread_attr_set_qos_class_np(&attr, HostQos(options.qos), 0);  // explicit: never inherit a promoted creator
     pthread_t t = nullptr;
     const int e = pthread_create(&t, &attr, &Trampoline, block);
     pthread_attr_destroy(&attr);
@@ -122,6 +122,19 @@ Status Thread::Detach() {
     if (e != 0) return Status::Fail(Err::Os, e);
     joinable_ = false;
     return Status::Ok();
+}
+
+// PX-THREAD-QOS: macOS has no persistent cross-thread QoS setter (pthread_override_qos_class_start_np
+// is a donation that ends with its token), so only the calling thread retunes itself.
+Status Thread::SetQos(ThreadQos qos) {
+    if (handle_ == 0) return Status::Fail(Err::Invalid);
+    if (!pthread_equal(pthread_self(), Handle(handle_))) return Status::Fail(Err::Unsupported);
+    SetCurrentThreadQos(qos);
+    return Status::Ok();
+}
+
+void SetCurrentThreadQos(ThreadQos qos) {
+    (void)pthread_set_qos_class_self_np(HostQos(qos), 0);
 }
 
 std::uint64_t CurrentThreadId() {

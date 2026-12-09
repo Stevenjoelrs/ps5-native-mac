@@ -174,7 +174,7 @@ if(APPLE)
     # Host input for libScePad (GameController); overrides the weak PollHost (and ApplyVibration) in the archive.
     ${LDR_PAD_INPUT_SOURCE})
   target_include_directories(shtsm_native_main PRIVATE
-    include ${SHARED_DIR} ${RUNTIME_DIR} ${RUNTIME_DIR}/prx/common/include
+    include ${SHARED_DIR} ${RUNTIME_DIR} ${RUNTIME_DIR}/platform/include ${RUNTIME_DIR}/prx/common/include
     ${RUNTIME_DIR}/prx/libSceVideoOut/include ${RUNTIME_DIR}/prx/libScePad)
   target_compile_options(shtsm_native_main PRIVATE ${LDR_WARN} -fobjc-arc)
   # God of War Sons of Sparta tier-A host stubs (tools/sos_stubs.cpp; build/notes/sos-phase1.md). Off by default

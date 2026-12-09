@@ -38,6 +38,9 @@ public:
     Status Join();
     Status Detach();
     bool joinable() const { return joinable_; }
+    // Changes the scheduling class of this thread after it started (guest scePthreadSetprio). macOS can
+    // only retune the calling thread; another thread returns Err::Unsupported and keeps its class.
+    Status SetQos(ThreadQos qos);
 
 private:
     std::uintptr_t handle_ = 0;  // pthread_t
@@ -49,6 +52,9 @@ std::uint64_t CurrentThreadId();
 
 // Name the calling thread (both hosts only allow naming yourself portably).
 void SetCurrentThreadName(const char* name);
+
+// Retunes the calling thread's scheduling class (macOS QoS). No-op on the Linux test host.
+void SetCurrentThreadQos(ThreadQos qos);
 
 // PS5 CPU masks are advisory for us. Linux applies them; macOS returns Err::Unsupported (Apple Silicon
 // has no hard affinity) and callers treat that as success.
