@@ -81,18 +81,18 @@ void BuildSignature(KeyBuilder& k, std::uint64_t variant, std::span<const Shader
         k.Add(b.count);
         if (b.role == Role::GuestImages) {
             k.AddWords32(b.guestDescriptor);
-            k.AddFlags(b.imageWritten.Get());
-            k.AddFlags(b.imageAtomic.Get());
-            k.AddFlags(b.imageAtomic64.Get());
-            k.AddFlags(b.imageDepthCompare.Get());
-            k.AddFlags(b.imageUnnormalized.Get());
-            k.AddFlags(b.imageUnnormalizedBaseLevel.Get());
-            k.AddWords32(b.imageSamplers.Get());
+            k.AddFlags(b.imageWritten);
+            k.AddFlags(b.imageAtomic);
+            k.AddFlags(b.imageAtomic64);
+            k.AddFlags(b.imageDepthCompare);
+            k.AddFlags(b.imageUnnormalized);
+            k.AddFlags(b.imageUnnormalizedBaseLevel);
+            k.AddWords32(b.imageSamplers);
         } else if (b.role == Role::GuestSamplers) {
             k.AddWords32(b.guestDescriptor);
-            k.AddFlags(b.samplerDepthCompare.Get());
-            k.AddFlags(b.samplerUnnormalized.Get());
-            k.AddFlags(b.samplerIntegerBorder.Get());
+            k.AddFlags(b.samplerDepthCompare);
+            k.AddFlags(b.samplerUnnormalized);
+            k.AddFlags(b.samplerIntegerBorder);
         }
     }
 }
